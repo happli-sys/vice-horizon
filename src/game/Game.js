@@ -1331,7 +1331,7 @@ export class Game {
     this.cameraTarget.copy(this.player.position).add(new THREE.Vector3(0, 1.1, 0));
     this.camera.lookAt(this.cameraTarget);
 
-    this.showSubtitle('<b>SOUTH BEACH · OCEAN DRIVE</b> · 18:42 · 气温 28°C', 5.5);
+    if (!this.touchMode) this.showSubtitle('<b>SOUTH BEACH · OCEAN DRIVE</b> · 18:42 · 气温 28°C', 5.5);
 
     // The skyline is entirely static. Bake its high-resolution shadows once and
     // use lightweight contact shadows for animated vehicles and pedestrians.
@@ -2929,12 +2929,19 @@ export class Game {
     this.updateOrientationHint();
     this.requestWakeLock();
     if (restored) {
-      this.showSubtitle(`<b>生涯已恢复</b> · LEVEL ${this.career.level} · 城市还在等你。`, 4.5);
-      this.toast(`继续生涯 · 完成 ${this.career.completedContracts} 单 · $${formatMoney(this.cash)}`);
+      if (this.touchMode) {
+        this.toast(`生涯已恢复 · LEVEL ${this.career.level} · $${formatMoney(this.cash)}`);
+      } else {
+        this.showSubtitle(`<b>生涯已恢复</b> · LEVEL ${this.career.level} · 城市还在等你。`, 4.5);
+        this.toast(`继续生涯 · 完成 ${this.career.completedContracts} 单 · $${formatMoney(this.cash)}`);
+      }
+    } else if (this.touchMode) {
+      // Keep one compact onboarding message on phones. The persistent objective
+      // card already carries the destination, so a second location banner only
+      // obscures the playfield.
+      this.toast('左侧轮盘移动 · 推满冲刺 · 拖动画面转向');
     } else {
-      this.showSubtitle(this.touchMode
-        ? '<b>触控驾驶</b> · 左侧轮盘移动，右侧按键互动；推满轮盘自动冲刺。'
-        : '<b>日落大道</b> · 抢下街边那辆车，接第一单海滨快递。', 6.5);
+      this.showSubtitle('<b>日落大道</b> · 抢下街边那辆车，接第一单海滨快递。', 6.5);
       this.toast('城市已解锁 · 第一单在等你');
     }
     this.updateCareerHud();
