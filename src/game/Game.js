@@ -13,6 +13,8 @@ import { createVehicleEffects } from '../world/effects.js';
 import { initBlobShadowSystem, releaseBlobShadows, updateBlobShadows } from '../world/shadows.js';
 import { MAT } from '../world/materials.js';
 import { AudioEngine } from '../ui/audio.js';
+import { SaveStore, SAVE_SCHEMA_VERSION } from './persistence/SaveStore.js';
+import { CareerSystem } from './systems/CareerSystem.js';
 import {
   clamp,
   damp,
@@ -305,6 +307,20 @@ export class Game {
     this.hudAccumulator = 0;
     this.ambientAccumulator = 0;
     this.audio = new AudioEngine();
+    this.saveStore = new SaveStore();
+    this.career = new CareerSystem();
+    this.pendingSave = null;
+    this.lastSaveAt = 0;
+    this.saveAccumulator = 0;
+    this.saveTimer = null;
+    this.saveInFlight = null;
+    this.newGameConfirmUntil = 0;
+    this.vehicleSerial = 0;
+    this.race = null;
+    this.raceRivals = [];
+    this.raceHiddenTraffic = [];
+    this.raceMarker = null;
+    this.raceResultTimer = null;
     this.rng = mulberry32(0x51c3a9);
     this.temp = {
       v1: new THREE.Vector3(),
@@ -364,12 +380,754 @@ export class Game {
     }
   }
 
+  formatPlayTime(seconds) {
+    const safe = Math.max(0, Math.floor(Number(seconds) || 0));
+    if (safe < 60) return `${safe}S`;
+    const hours = Math.floor(safe / 3600);
+    const minutes = Math.floor((safe % 3600) / 60);
+    return hours > 0 ? `${hours}H ${String(minutes).padStart(2, '0')}M` : `${minutes}M`;
+  }
+
+  formatSaveTimestamp(timestamp) {
+    if (!timestamp) return '刚刚';
+    const date = new Date(timestamp);
+    return `${String(date.getMonth() + 1).padStart(2, '0')}/${String(date.getDate()).padStart(2, '0')} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+  }
+
+  async loadSaveMetadata() {
+    try {
+      this.pendingSave = await this.saveStore.read();
+    } catch (error) {
+      console.warn('Save metadata could not be read.', error);
+      this.pendingSave = null;
+    }
+    this.updateStartScreenStatus();
+    return this.pendingSave;
+  }
+
+  updateStartScreenStatus() {
+    const button = this.ui['start-button'];
+    const newGame = this.ui['new-game-button'];
+    const meta = this.ui['start-save-meta'];
+    if (!button || !newGame || !meta) return;
+    const save = this.pendingSave;
+    const hasSave = Boolean(save);
+    button.querySelector('span').textContent = hasSave ? '继续生涯' : '进入城市';
+    newGame.hidden = !hasSave;
+    meta.hidden = !hasSave;
+    if (!hasSave) {
+      newGame.textContent = '开始新游戏';
+      newGame.classList.remove('confirming');
+      return;
+    }
+    const level = save.career?.level ?? 1;
+    const cash = formatMoney(save.cash ?? 0);
+    const jobs = save.career?.completedContracts ?? 0;
+    meta.textContent = `LEVEL ${level} · $${cash} · 完成 ${jobs} 单 · ${this.formatPlayTime(save.playTime)} · ${this.formatSaveTimestamp(save.savedAt)}`;
+  }
+
+  async handleNewGameRequest() {
+    const button = this.ui['new-game-button'];
+    if (!button) return;
+    if (!this.pendingSave) {
+      this.startGame({ loadSave: false });
+      return;
+    }
+    const now = performance.now();
+    if (now < this.newGameConfirmUntil) {
+      this.newGameConfirmUntil = 0;
+      window.clearTimeout(this.newGameConfirmTimer);
+      button.disabled = true;
+      button.textContent = '正在清理生涯…';
+      await this.saveStore.clear().catch(() => {});
+      this.pendingSave = null;
+      this.career = new CareerSystem();
+      this.cash = 25480;
+      this.health = 100;
+      this.armor = 72;
+      button.textContent = '开始新游戏';
+      button.classList.remove('confirming');
+      button.disabled = false;
+      this.updateStartScreenStatus();
+      this.startGame({ loadSave: false });
+      return;
+    }
+    this.newGameConfirmUntil = now + 3500;
+    button.textContent = '再次点按确认新游戏';
+    button.classList.add('confirming');
+    window.clearTimeout(this.newGameConfirmTimer);
+    this.newGameConfirmTimer = window.setTimeout(() => {
+      this.newGameConfirmUntil = 0;
+      button.textContent = '开始新游戏';
+      button.classList.remove('confirming');
+    }, 3500);
+  }
+
+  createSaveSnapshot(checkpoint = 'manual') {
+    const car = this.mode === 'vehicle' ? this.playerCar : null;
+    const vehicle = car?.userData?.vehicle;
+    return {
+      schemaVersion: SAVE_SCHEMA_VERSION,
+      appVersion: window.__VH_VERSION__ ?? 'dev',
+      savedAt: 0,
+      checkpoint,
+      playTime: this.elapsed,
+      cash: this.cash,
+      health: this.health,
+      armor: this.armor,
+      career: this.career.snapshot(),
+      player: {
+        position: this.player.position.toArray(),
+        yaw: this.player.rotation.y,
+        crouching: this.crouching,
+      },
+      camera: {
+        yaw: this.cameraYaw,
+        tilt: this.cameraTilt,
+        distance: this.cameraDistance,
+        mode: this.cameraMode,
+      },
+      weapon: {
+        equipped: this.weapon.equipped,
+        ammo: this.weapon.ammo,
+        reserve: this.weapon.reserve,
+      },
+      mission: {
+        phase: this.mission.phase,
+        activeIndex: this.mission.active?.index ?? null,
+        nextIndex: this.mission.nextIndex ?? 0,
+        streak: this.mission.streak ?? 0,
+        lastResult: this.mission.lastResult ?? 'reset',
+        remaining: this.mission.remaining ?? 0,
+        phaseTimer: this.mission.phaseTimer ?? 0,
+        objectiveCompleted: this.objectiveCompleted,
+      },
+      heat: {
+        level: this.heat,
+        remaining: this.heatTimer,
+      },
+      vehicle: vehicle ? {
+        id: car.userData.vehicleId ?? null,
+        type: vehicle.type,
+        color: vehicle.color,
+        health: vehicle.health,
+        collisionHits: vehicle.collisionHits,
+        position: car.position.toArray(),
+        yaw: car.rotation.y,
+        speed: this.vehicleSpeed,
+      } : null,
+    };
+  }
+
+  restoreMission(snapshot = {}) {
+    const phase = ['steal', 'pickup', 'deliver', 'intermission'].includes(snapshot.phase)
+      ? snapshot.phase
+      : 'steal';
+    const contract = Number.isInteger(snapshot.activeIndex)
+      ? this.contracts?.[snapshot.activeIndex % this.contracts.length]
+      : null;
+    this.mission.phase = phase;
+    this.mission.active = phase === 'steal' ? null : contract;
+    this.mission.nextIndex = Math.max(0, Number(snapshot.nextIndex) || 0) % Math.max(1, this.contracts?.length ?? 1);
+    this.mission.streak = Math.max(0, Number(snapshot.streak) || 0);
+    this.mission.lastResult = snapshot.lastResult ?? 'reset';
+    this.mission.remaining = Math.max(0, Number(snapshot.remaining) || 0);
+    this.mission.phaseTimer = Math.max(0, Number(snapshot.phaseTimer) || 0);
+    this.mission.deadline = phase === 'deliver' ? this.elapsed + this.mission.remaining : 0;
+    this.objectiveCompleted = Boolean(snapshot.objectiveCompleted);
+    if (phase !== 'steal' && !contract) {
+      this.resetMission();
+      return;
+    }
+    if (phase === 'intermission' && this.mission.phaseTimer <= 0) this.mission.phaseTimer = 2.8;
+    this.setObjectiveState(phase);
+    this.updateContractHud();
+  }
+
+  restoreVehicle(snapshot) {
+    if (!snapshot) return false;
+    let car = this.vehicles.find((candidate) => candidate.userData.vehicleId === snapshot.id);
+    if (!car) car = this.vehicles.find((candidate) => candidate.userData.vehicle.type === snapshot.type && !candidate.userData.police);
+    if (!car) {
+      const fallback = Array.isArray(snapshot.position) ? snapshot.position : [this.city.spawn.x, 0, this.city.spawn.z];
+      car = this.createCarAt(snapshot.type ?? 'sedan', snapshot.color ?? 0xb3253e, fallback[0], fallback[2], snapshot.yaw ?? 0);
+    }
+    const data = car.userData.vehicle;
+    car.position.fromArray(Array.isArray(snapshot.position) ? snapshot.position : [this.city.spawn.x, car.position.y, this.city.spawn.z]);
+    car.position.y = this.city.getGroundHeight(car.position.x, car.position.z);
+    car.rotation.y = Number(snapshot.yaw) || 0;
+    car.userData.traffic = false;
+    car.userData.route = null;
+    car.userData.parked = false;
+    data.health = clamp(Number(snapshot.health) || 100, 1, 100);
+    data.collisionHits = clamp(Number(snapshot.collisionHits) || 0, 0, data.collisionLimit);
+    data.burning = false;
+    data.destroyed = false;
+    this.enterVehicle(car, { driverPulled: true });
+    this.vehicleSpeed = clamp(Number(snapshot.speed) || 0, -data.config.maxSpeed * 0.34, data.config.maxSpeed);
+    data.speed = this.vehicleSpeed;
+    return true;
+  }
+
+  applySaveData(save) {
+    if (!save || save.schemaVersion !== SAVE_SCHEMA_VERSION) return false;
+    this.elapsed = Math.max(0, Number(save.playTime) || 0);
+    this.cash = Math.max(0, Math.floor(Number(save.cash) || 0));
+    this.health = clamp(Number(save.health) || 100, 1, 100);
+    this.armor = clamp(Number(save.armor) || 0, 0, 100);
+    this.career.hydrate(save.career);
+    this.weapon.equipped = Boolean(save.weapon?.equipped);
+    this.weapon.ammo = clamp(Number(save.weapon?.ammo) || 0, 0, this.weapon.magazineSize);
+    this.weapon.reserve = Math.max(0, Math.floor(Number(save.weapon?.reserve) || 0));
+    this.weapon.reloading = 0;
+    this.weapon.cooldown = 0;
+    this.crouching = Boolean(save.player?.crouching);
+    const position = Array.isArray(save.player?.position) ? save.player.position : [this.city.spawn.x, 0, this.city.spawn.z];
+    this.player.position.set(position[0], this.city.getGroundHeight(position[0], position[2]), position[2]);
+    this.player.rotation.y = Number(save.player?.yaw) || this.city.spawnYaw;
+    this.player.visible = true;
+    this.mode = 'foot';
+    this.playerCar = null;
+    this.cameraYaw = Number(save.camera?.yaw) || this.player.rotation.y;
+    this.cameraTilt = clamp(Number(save.camera?.tilt) || 0, -0.82, 0.72);
+    this.cameraDistance = clamp(Number(save.camera?.distance) || 6.15, 3.5, 12);
+    this.cameraMode = save.camera?.mode === 'cockpit' ? 'cockpit' : 'chase';
+    this.restoreMission(save.mission);
+    if (save.vehicle) this.restoreVehicle(save.vehicle);
+    const rig = this.player.userData.rig;
+    if (rig?.weapon) rig.weapon.group.visible = this.weapon.equipped;
+    this.ui['weapon-hud'].classList.toggle('visible', this.weapon.equipped);
+    this.ui.reticle.classList.toggle('armed', this.weapon.equipped);
+    this.setWanted(clamp(Number(save.heat?.level) || 0, 0, 5));
+    if (this.heat > 0) this.heatTimer = Math.max(8, Number(save.heat?.remaining) || 0);
+    this.updateWeaponHud();
+    this.updateHud();
+    this.updateCareerHud();
+    this.updateTouchHud();
+    this.drawMinimap();
+    return true;
+  }
+
+  async saveNow(checkpoint = 'manual', { silent = true } = {}) {
+    if (!this.started || this.worldResetPending) return false;
+    if (this.race && this.race.phase !== 'finished') {
+      if (!silent) this.toast('竞速结束后才能保存生涯');
+      return false;
+    }
+    if (this.saveInFlight) await this.saveInFlight.catch(() => {});
+    const snapshot = this.createSaveSnapshot(checkpoint);
+    this.saveInFlight = this.saveStore.write(snapshot).then((record) => {
+      this.pendingSave = record;
+      this.lastSaveAt = performance.now();
+      if (!silent) this.toast(`进度已保存 · <b>${this.formatPlayTime(record.playTime)}</b>`);
+      return record;
+    }).catch((error) => {
+      console.warn('Save failed.', error);
+      if (!silent) this.toast('保存失败，请检查浏览器存储权限');
+      return null;
+    }).finally(() => {
+      this.saveInFlight = null;
+    });
+    return this.saveInFlight;
+  }
+
+  scheduleSave(checkpoint = 'autosave', delay = 550) {
+    if (!this.started) return;
+    window.clearTimeout(this.saveTimer);
+    this.saveTimer = window.setTimeout(() => {
+      this.saveNow(checkpoint, { silent: true });
+    }, delay);
+  }
+
+  saveSynchronously(checkpoint = 'pagehide') {
+    if (!this.started || this.worldResetPending) return;
+    if (this.race && this.race.phase !== 'finished') return;
+    try {
+      const record = this.createSaveSnapshot(checkpoint);
+      record.savedAt = Date.now();
+      this.saveStore.writeLocal(record);
+      this.pendingSave = record;
+    } catch {
+      // localStorage can be unavailable in hardened/private browsing modes.
+    }
+  }
+
+  careerRankName() {
+    if (this.career.level >= 8) return 'VICE LEGEND';
+    if (this.career.level >= 5) return 'OCEAN DRIVE ELITE';
+    if (this.career.level >= 3) return 'WHEELMAN';
+    return 'STREET RUNNER';
+  }
+
+  updateCareerHud() {
+    if (!this.ui['career-rank']) return;
+    const nextXp = this.career.xpForNextLevel();
+    const progress = clamp(this.career.xp / Math.max(1, nextXp), 0, 1);
+    this.ui['career-rank'].textContent = `LEVEL ${this.career.level} · ${this.careerRankName()}`;
+    this.ui['career-xp'].textContent = `${this.career.xp} / ${nextXp} XP`;
+    this.ui['career-xp-fill'].style.width = `${progress * 100}%`;
+    this.ui['career-ledger'].textContent = `完成 ${this.career.completedContracts} 单 · 竞速 ${this.career.raceWins}/${this.career.completedRaces} 胜 · 累计收入 $${formatMoney(this.career.totalEarned)}`;
+    this.ui['career-level'].textContent = `LV ${this.career.level} · ${this.career.xp} XP`;
+    this.ui.wallet.querySelector('b').textContent = `$${formatMoney(this.cash)}`;
+    const upgrades = [
+      ['engine', 'upgrade-engine', '引擎'],
+      ['tires', 'upgrade-tires', '轮胎'],
+      ['brakes', 'upgrade-brakes', '刹车'],
+    ];
+    for (const [type, id, label] of upgrades) {
+      const level = this.career.upgrades[type];
+      const button = this.ui[id];
+      if (level >= 3) {
+        button.textContent = `${label} Lv3 · MAX`;
+        button.disabled = true;
+      } else {
+        const cost = this.career.upgradeCost(type);
+        button.textContent = `${label} Lv${level} · $${formatMoney(cost)}`;
+        button.disabled = this.cash < cost;
+      }
+    }
+    this.ui['service-medical'].disabled = this.cash < 120 || this.health >= 100;
+    this.ui['service-armor'].disabled = this.cash < 320 || this.armor >= 100;
+    this.ui['service-ammo'].disabled = this.cash < 90 || this.weapon.reserve >= 72;
+    const carData = this.playerCar?.userData.vehicle;
+    this.ui['service-repair'].textContent = carData ? `修车 $${formatMoney(260)}` : '修车（需在车内）';
+    this.ui['service-repair'].disabled = !carData || this.cash < 260 || carData.health >= 100 || carData.destroyed;
+  }
+
+  spendCash(amount) {
+    const cost = Math.max(0, Math.round(amount));
+    if (this.cash < cost) {
+      this.toast(`资金不足 · 还需要 <b>$${formatMoney(cost - this.cash)}</b>`);
+      return false;
+    }
+    this.cash -= cost;
+    this.career.recordSpending(cost);
+    return true;
+  }
+
+  finishPurchase(message) {
+    this.audio.tone(620, 0.08, 'triangle', 0.025);
+    this.toast(message);
+    this.updateHud();
+    this.updateCareerHud();
+    this.scheduleSave('purchase', 120);
+  }
+
+  purchaseMedical() {
+    if (this.health >= 100) return this.toast('生命值已经满了');
+    if (!this.spendCash(120)) return;
+    this.health = 100;
+    this.finishPurchase('医疗完成 · <b>HP 100</b>');
+  }
+
+  purchaseArmor() {
+    if (this.armor >= 100) return this.toast('护甲已经满了');
+    if (!this.spendCash(320)) return;
+    this.armor = 100;
+    this.finishPurchase('护甲已补充 · <b>AR 100</b>');
+  }
+
+  purchaseAmmo() {
+    if (this.weapon.reserve >= 72) return this.toast('备用弹药已经满了');
+    if (!this.spendCash(90)) return;
+    this.weapon.reserve = 72;
+    this.weapon.ammo = this.weapon.magazineSize;
+    this.updateWeaponHud();
+    this.finishPurchase('弹药补充完成 · <b>72 + 12</b>');
+  }
+
+  purchaseRepair() {
+    const car = this.playerCar;
+    const data = car?.userData.vehicle;
+    if (!data) return this.toast('需要驾驶车辆才能维修');
+    if (data.destroyed) return this.toast('车辆已经无法维修');
+    if (data.health >= 100) return this.toast('车辆状态已经完好');
+    if (!this.spendCash(260)) return;
+    data.health = 100;
+    data.collisionHits = 0;
+    data.burning = false;
+    data.burnTimer = 0;
+    this.finishPurchase('车辆维修完成 · <b>100%</b>');
+  }
+
+  purchaseUpgrade(type) {
+    if (this.career.upgrades[type] >= 3) return this.toast('该改装已经满级');
+    const cost = this.career.upgradeCost(type);
+    if (!this.spendCash(cost)) return;
+    this.career.purchaseUpgrade(type);
+    const labels = { engine: '引擎', tires: '轮胎', brakes: '刹车' };
+    this.finishPurchase(`${labels[type]}升级完成 · <b>Lv${this.career.upgrades[type]}</b>`);
+  }
+
+  async resetCareerProgress() {
+    window.clearTimeout(this.saveTimer);
+    if (this.saveInFlight) await this.saveInFlight.catch(() => {});
+    this.pendingSave = null;
+    this.career = new CareerSystem();
+    await this.saveStore.clear().catch(() => {});
+    this.cash = 25480;
+    this.health = 100;
+    this.armor = 72;
+    this.weapon.ammo = this.weapon.magazineSize;
+    this.weapon.reserve = 72;
+    this.weapon.equipped = false;
+    this.contractTotalEarned = 0;
+    this.respawn('已重置生涯');
+    this.setPaused(false);
+    this.scheduleSave('new-career', 700);
+  }
+
+  buildRaceCourse() {
+    const spawn = this.city.spawn;
+    const candidates = (this.city.trafficRoutes ?? []).map((route) => ({
+      route,
+      length: pathLength(route.points),
+      closest: closestPathProgress(route.points, spawn.x, spawn.z),
+    })).filter((candidate) => candidate.length >= 220 && candidate.closest.distance < 280);
+    let best = null;
+    for (const candidate of candidates) {
+      const forwardRemaining = candidate.length - candidate.closest.progress;
+      const backwardRemaining = candidate.closest.progress;
+      const remaining = Math.max(forwardRemaining, backwardRemaining);
+      if (remaining < 250) continue;
+      const score = remaining - candidate.closest.distance * 0.45;
+      if (!best || score > best.score) best = { ...candidate, score, remaining };
+    }
+    if (!best) return null;
+    const reverse = best.closest.progress > best.length - best.closest.progress;
+    const points = reverse ? [...best.route.points].reverse() : best.route.points;
+    const nearestProgress = reverse ? best.length - best.closest.progress : best.closest.progress;
+    const startProgress = clamp(nearestProgress, 6, Math.max(8, best.length - 250));
+    const finishProgress = best.length - 2;
+    const checkpointCount = 10;
+    const checkpoints = [];
+    for (let i = 1; i <= checkpointCount; i += 1) {
+      const progress = startProgress + (finishProgress - startProgress) * (i / checkpointCount);
+      const sample = samplePath(points, progress);
+      checkpoints.push(new THREE.Vector3(sample.x, this.city.getGroundHeight(sample.x, sample.z) + 0.28, sample.z));
+    }
+    const start = samplePath(points, startProgress);
+    return {
+      points,
+      length: Math.abs(finishProgress - startProgress),
+      start: new THREE.Vector3(start.x, this.city.getGroundHeight(start.x, start.z), start.z),
+      startYaw: start.yaw,
+      checkpoints,
+    };
+  }
+
+  ensureRaceMarker() {
+    if (this.raceMarker) return this.raceMarker;
+    const group = new THREE.Group();
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(1.65, 0.07, 8, 48),
+      new THREE.MeshBasicMaterial({ color: 0x62e8cf, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false }),
+    );
+    ring.rotation.x = Math.PI / 2;
+    const beam = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.08, 0.42, 5.8, 12, 1, true),
+      new THREE.MeshBasicMaterial({ color: 0x62e8cf, transparent: true, opacity: 0.09, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
+    );
+    beam.position.y = 2.85;
+    const diamond = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.32, 0),
+      new THREE.MeshStandardMaterial({ color: 0xa3ffe8, emissive: 0x35c9a7, emissiveIntensity: 3.4 }),
+    );
+    diamond.position.y = 5.7;
+    group.add(ring, beam, diamond);
+    group.userData = { ring, beam, diamond };
+    group.visible = false;
+    this.scene.add(group);
+    this.raceMarker = group;
+    return group;
+  }
+
+  formatRaceTime(seconds) {
+    const safe = Math.max(0, Number(seconds) || 0);
+    const minutes = Math.floor(safe / 60);
+    const remainder = (safe % 60).toFixed(1).padStart(4, '0');
+    return `${String(minutes).padStart(2, '0')}:${remainder}`;
+  }
+
+  racePlayerPlace() {
+    if (!this.race) return 1;
+    const playerProgress = this.race.checkpointIndex / Math.max(1, this.race.course.checkpoints.length);
+    const playerTarget = this.race.course.checkpoints[Math.min(this.race.checkpointIndex, this.race.course.checkpoints.length - 1)];
+    const playerRemaining = this.playerCar && playerTarget ? this.playerCar.position.distanceTo(playerTarget) : Infinity;
+    let ahead = 0;
+    for (const rival of this.race.rivals) {
+      const rivalProgress = rival.checkpointIndex / Math.max(1, this.race.course.checkpoints.length);
+      const rivalTarget = this.race.course.checkpoints[Math.min(rival.checkpointIndex, this.race.course.checkpoints.length - 1)];
+      const rivalRemaining = rivalTarget ? rival.car.position.distanceTo(rivalTarget) : 0;
+      if (rival.finishedAt || rivalProgress > playerProgress + 0.0001
+        || (Math.abs(rivalProgress - playerProgress) < 0.0001 && rivalRemaining < playerRemaining)) ahead += 1;
+    }
+    return ahead + 1;
+  }
+
+  updateRaceHud() {
+    if (!this.race || !this.ui['race-hud']) return;
+    const total = this.race.course.checkpoints.length;
+    const checkpoint = Math.min(this.race.checkpointIndex + 1, total);
+    const index = Math.min(this.race.checkpointIndex, total - 1);
+    const target = this.race.course.checkpoints[index];
+    const racer = this.playerCar;
+    const distance = racer && target ? racer.position.distanceTo(target) : 0;
+    this.ui['race-hud'].hidden = false;
+    this.ui['race-hud'].classList.toggle('urgent', this.race.phase === 'racing' && this.race.time > 100);
+    this.ui['race-status'].textContent = this.race.phase === 'countdown'
+      ? (this.race.timer > 0.7 ? String(Math.ceil(this.race.timer)) : 'GO')
+      : this.race.phase === 'racing' ? `${Math.round(distance)} M` : this.race.result ?? 'FINISH';
+    this.ui['race-time'].textContent = this.formatRaceTime(this.race.time);
+    this.ui['race-checkpoint'].textContent = `CP ${checkpoint} / ${total}`;
+    this.ui['race-place'].textContent = `P${this.racePlayerPlace()}`;
+    this.ui['race-button'].textContent = this.race ? '放弃竞速' : '街头竞速';
+    if (this.raceMarker?.visible && target) {
+      this.raceMarker.position.set(target.x, target.y, target.z);
+      this.raceMarker.userData.ring.rotation.z += 0.012;
+      this.raceMarker.userData.diamond.position.y = 5.7 + Math.sin(this.elapsed * 4) * 0.16;
+    }
+  }
+
+  startStreetRace() {
+    if (!this.started || this.carjackState || this.studioMode) return;
+    const course = this.buildRaceCourse();
+    if (!course) {
+      this.toast('附近没有可用的竞速路线');
+      return;
+    }
+    this.setPaused(false);
+    this.resetMission();
+    this.objectiveState = 'freeroam';
+    this.objectiveTarget = null;
+    this.mission.phase = 'steal';
+    this.updateContractHud();
+    this.ui['objective-card'].classList.add('race-hidden');
+    const marker = this.ensureRaceMarker();
+    marker.visible = true;
+    marker.position.copy(course.checkpoints[0]);
+    this.objectiveMarker.visible = false;
+    const colors = [0xff4f87, 0xa8ffdf];
+    this.race = {
+      phase: 'countdown',
+      timer: 3.8,
+      time: 0,
+      course,
+      checkpointIndex: 0,
+      rivals: [],
+      result: null,
+    };
+    if (this.playerCar) {
+      const previous = this.playerCar;
+      previous.userData.vehicle.isPlayer = false;
+      previous.userData.vehicle.occupied = false;
+      previous.userData.vehicle.speed = 0;
+      this.playerCar = null;
+      this.mode = 'foot';
+      this.player.visible = true;
+      this.effects?.setPlayerVehicle(null);
+    }
+    const raceCar = this.createCarAt('sports', 0xe3ad3c, course.start.x, course.start.z, course.startYaw, false, { label: 'VICE GT · RACE' });
+    raceCar.position.copy(course.start);
+    raceCar.rotation.y = course.startYaw;
+    this.enterVehicle(raceCar, { driverPulled: true });
+    this.vehicleSpeed = 0;
+    raceCar.userData.vehicle.speed = 0;
+    for (const car of this.vehicles) {
+      if (car === raceCar || car.userData.raceAI) continue;
+      if (car.position.distanceToSquared(course.start) > 76 * 76) continue;
+      car.userData.raceHidden = true;
+      car.visible = false;
+      car.userData.vehicle.speed = 0;
+      this.raceHiddenTraffic.push(car);
+    }
+    const forward = new THREE.Vector3(Math.sin(course.startYaw), 0, Math.cos(course.startYaw));
+    const right = new THREE.Vector3(Math.cos(course.startYaw), 0, -Math.sin(course.startYaw));
+    for (let i = 0; i < 2; i += 1) {
+      const type = i === 0 ? 'sports' : 'muscle';
+      const rivalCar = this.createCarAt(type, colors[i], 0, 0, course.startYaw, false);
+      rivalCar.position.copy(course.start)
+        .addScaledVector(right, i === 0 ? -1.9 : 1.9)
+        .addScaledVector(forward, 8 + i * 5.5);
+      rivalCar.position.y = this.city.getGroundHeight(rivalCar.position.x, rivalCar.position.z);
+      rivalCar.userData.traffic = false;
+      rivalCar.userData.parked = false;
+      rivalCar.userData.raceAI = true;
+      rivalCar.userData.vehicle.speed = 0;
+      const rival = { car: rivalCar, checkpointIndex: 0, speed: 0, finishedAt: 0 };
+      this.race.rivals.push(rival);
+      this.raceRivals.push(rivalCar);
+    }
+    this.ui['race-hud'].hidden = false;
+    this.ui['race-button'].disabled = false;
+    this.updateRaceHud();
+    this.showSubtitle('<b>STREET RACE</b> · 穿过 10 个检查点，击败两名街头车手。', 4.2);
+    this.toast('倒计时开始 · 准备发车');
+  }
+
+  updateStreetRace(dt) {
+    const race = this.race;
+    if (!race || !this.playerCar) return;
+    if (race.phase === 'countdown') {
+      race.timer -= dt;
+      this.vehicleSpeed = 0;
+      this.playerCar.userData.vehicle.speed = 0;
+      this.updateRaceHud();
+      if (race.timer <= 0) {
+        race.phase = 'racing';
+        race.time = 0;
+        this.audio.tone(660, 0.12, 'triangle', 0.045);
+        this.toast('<b>GO!</b> · 冲过第一个检查点');
+      }
+      return;
+    }
+    if (race.phase !== 'racing') return;
+    race.time += dt;
+    const total = race.course.checkpoints.length;
+    const target = race.course.checkpoints[race.checkpointIndex];
+    if (target) {
+      const playerDistance = this.playerCar.position.distanceTo(target);
+      if (playerDistance < 17) {
+        race.checkpointIndex += 1;
+        this.audio.tone(760 + race.checkpointIndex * 24, 0.075, 'triangle', 0.026);
+        if (race.checkpointIndex >= total) {
+          this.finishStreetRace();
+          return;
+        }
+      }
+    }
+    for (const rival of race.rivals) {
+      if (rival.finishedAt) continue;
+      const rivalTarget = race.course.checkpoints[rival.checkpointIndex];
+      if (!rivalTarget) {
+        rival.finishedAt = race.time;
+        rival.car.userData.vehicle.speed = 0;
+        continue;
+      }
+      const car = rival.car;
+      const dx = rivalTarget.x - car.position.x;
+      const dz = rivalTarget.z - car.position.z;
+      const distance = Math.hypot(dx, dz);
+      if (distance < 16) {
+        rival.checkpointIndex += 1;
+        if (rival.checkpointIndex >= total) {
+          rival.finishedAt = race.time;
+          rival.speed = 0;
+          continue;
+        }
+      }
+      const nextTarget = race.course.checkpoints[rival.checkpointIndex] ?? rivalTarget;
+      const desiredYaw = Math.atan2(nextTarget.x - car.position.x, nextTarget.z - car.position.z);
+      const turn = Math.abs(shortestAngle(car.rotation.y, desiredYaw));
+      car.rotation.y = dampAngle(car.rotation.y, desiredYaw, 3.5, dt);
+      const targetSpeed = (16.8 - rival.checkpointIndex * 0.12) * clamp(1 - turn * 0.42, 0.48, 1);
+      rival.speed = damp(rival.speed, targetSpeed, 1.7, dt);
+      car.position.x += Math.sin(car.rotation.y) * rival.speed * dt;
+      car.position.z += Math.cos(car.rotation.y) * rival.speed * dt;
+      car.position.y = this.city.getGroundHeight(car.position.x, car.position.z);
+      const steering = clamp(shortestAngle(car.rotation.y, desiredYaw) * 2.5, -1, 1);
+      updateVehicleVisual(car, rival.speed, steering, dt);
+      if (car.position.distanceTo(this.playerCar.position) < 2.8) {
+        const push = this.temp.v1.copy(this.playerCar.position).sub(car.position).setY(0);
+        if (push.lengthSq() > 0.01) {
+          push.normalize();
+          this.playerCar.position.addScaledVector(push, 0.035);
+          rival.speed *= 0.985;
+        }
+      }
+    }
+    this.updateRaceHud();
+    if (race.time > 150) this.failStreetRace('TIME UP');
+  }
+
+  cleanupStreetRace() {
+    for (const car of this.raceRivals) {
+      releaseBlobShadows(car);
+      disposeVehicleGeometry(car);
+      this.scene.remove(car);
+    }
+    const rivals = new Set(this.raceRivals);
+    this.vehicles = this.vehicles.filter((car) => !rivals.has(car));
+    this.raceRivals = [];
+    for (const car of this.raceHiddenTraffic) {
+      car.userData.raceHidden = false;
+      car.visible = true;
+    }
+    this.raceHiddenTraffic = [];
+    if (this.raceMarker) this.raceMarker.visible = false;
+    this.ui['objective-card'].classList.remove('race-hidden');
+    this.ui['race-button'].textContent = '街头竞速';
+  }
+
+  finishStreetRace() {
+    if (!this.race || this.race.phase !== 'racing') return;
+    const place = this.racePlayerPlace();
+    const won = place === 1;
+    const reward = won ? 2400 : 900;
+    const time = this.race.time;
+    this.race.phase = 'finished';
+    this.race.result = `FINISH P${place}`;
+    this.cash += reward;
+    const careerResult = this.career.recordRace(reward, time, won);
+    this.updateRaceHud();
+    this.cleanupStreetRace();
+    this.ui['race-button'].disabled = true;
+    this.ui['race-status'].textContent = `FINISH P${place}`;
+    this.toast(`竞速完成 · <b>P${place}</b> · +$${formatMoney(reward)}${careerResult.leveledUp ? ' · <b>LEVEL UP</b>' : ''}`);
+    this.showSubtitle(`<b>STREET RACE COMPLETE</b> · ${this.formatRaceTime(time)} · 奖励 $${formatMoney(reward)}。`, 4.5);
+    this.updateCareerHud();
+    this.scheduleSave('race-complete', 220);
+    this.audio.tone(won ? 920 : 480, 0.18, 'triangle', 0.04);
+    window.clearTimeout(this.raceResultTimer);
+    this.raceResultTimer = window.setTimeout(() => {
+      if (this.race?.phase === 'finished') {
+        this.ui['race-hud'].hidden = true;
+        this.ui['race-button'].disabled = false;
+        this.race = null;
+        this.resetMission();
+      }
+    }, 6500);
+  }
+
+  failStreetRace(reason = 'RACE FAILED') {
+    if (!this.race || this.race.phase !== 'racing') return;
+    this.race.phase = 'finished';
+    this.race.result = reason;
+    this.updateRaceHud();
+    this.cleanupStreetRace();
+    this.ui['race-button'].disabled = true;
+    this.ui['race-status'].textContent = reason;
+    this.toast(`竞速失败 · <b>${reason}</b>`);
+    this.scheduleSave('race-failed', 220);
+    window.clearTimeout(this.raceResultTimer);
+    this.raceResultTimer = window.setTimeout(() => {
+      if (this.race?.phase === 'finished') {
+        this.ui['race-hud'].hidden = true;
+        this.ui['race-button'].disabled = false;
+        this.race = null;
+        this.resetMission();
+      }
+    }, 5000);
+  }
+
+  abortStreetRace(message = '已放弃竞速', { silent = false } = {}) {
+    if (!this.race) return;
+    window.clearTimeout(this.raceResultTimer);
+    this.cleanupStreetRace();
+    this.ui['race-hud'].hidden = true;
+    this.ui['race-button'].disabled = false;
+    this.race = null;
+    this.resetMission();
+    if (!silent) this.toast(message);
+  }
+
   async boot() {
     this.setupRenderer();
     this.setLoadingProgress(4, '正在启动 WebGL', '初始化渲染器与城市画布');
     this.setupPostProcessing();
     this.setupUI();
     this.setupRuntimeDiagnostics();
+    const savePromise = this.loadSaveMetadata();
     this.setLoadingProgress(8, '正在下载角色资源', '首次进入会缓存到浏览器');
     const charactersPromise = preloadInitialCharacters((loaded, total) => {
       const percent = 8 + (loaded / Math.max(1, total)) * 42;
@@ -381,7 +1139,7 @@ export class Game {
       const percent = 56 + (loaded / Math.max(1, total)) * 29;
       this.setLoadingProgress(percent, '正在生成南滩街区', `${loaded} / ${total} 个城市资源已完成`);
     }, charactersPromise);
-    await Promise.all([environmentPromise, worldPromise]);
+    await Promise.all([environmentPromise, worldPromise, savePromise]);
     preloadCrowdCharacters().then(() => this.tryUpgradePlayerModel()).catch(() => {});
     this.setLoadingProgress(90, '正在建立碰撞与小地图', '最后整理街区数据');
     this.poseStudio = new PoseStudio(this);
@@ -402,6 +1160,7 @@ export class Game {
     window.__VICE_HORIZON__ = this;
     this.clock.start();
     this.renderer.setAnimationLoop(this.boundFrame);
+    this.updateCareerHud();
     this.setLoadingProgress(100, '城市已就绪', '正在进入日落大道');
     requestAnimationFrame(() => {
       document.getElementById('loading')?.classList.add('gone');
@@ -704,6 +1463,7 @@ export class Game {
   }
 
   createVehicles() {
+    this.vehicleSerial = 0;
     const spawn = this.city.spawnCar ?? { x: this.city.spawn.x, z: this.city.spawn.z, yaw: this.city.spawnYaw };
     this.spawnCar = this.createCarAt('sedan', 0xb3253e, spawn.x, spawn.z, spawn.yaw);
     this.spawnCar.userData.parked = true;
@@ -797,6 +1557,7 @@ export class Game {
   }
 
   createCarAt(type, color, x, z, yaw, driver = false, options = {}) {
+    this.vehicleSerial += 1;
     const car = createVehicle(type, {
       color,
       driver,
@@ -806,6 +1567,7 @@ export class Game {
     car.rotation.y = yaw;
     car.userData.vehicle.speed = 0;
     car.userData.vehicle.occupied = false;
+    car.userData.vehicleId = options.vehicleId ?? `vh-${String(this.vehicleSerial).padStart(3, '0')}`;
     if (options.label) car.userData.vehicle.label = options.label;
     if (options.hero) upgradeHeroVehicle(car, options.hero);
     this.scene.add(car);
@@ -1496,7 +2258,7 @@ export class Game {
   setupUI() {
     const ids = [
       'location-name', 'district-line', 'objective-title', 'objective-copy', 'objective-distance',
-      'objective-eyebrow', 'contract-strip', 'contract-number', 'contract-reward', 'contract-timer',
+      'objective-eyebrow', 'objective-card', 'contract-strip', 'contract-number', 'contract-reward', 'contract-timer',
       'contract-streak', 'contract-timer-fill',
       'map-district', 'map-street', 'health-fill', 'armor-fill', 'drive-hud', 'speed-ring',
       'speed-value', 'car-label', 'gear', 'car-health-fill', 'car-condition', 'radio-station', 'radio-track', 'weapon-hud', 'weapon-name', 'ammo-clip', 'ammo-reserve',
@@ -1505,6 +2267,10 @@ export class Game {
       'resume-button', 'quality-button', 'reset-button', 'help-button', 'sound-button', 'debug-stats',
       'damage-vignette', 'minimap', 'touch-action', 'touch-fire', 'touch-brake', 'touch-stick', 'touch-knob',
       'touch-weapon', 'orientation-hint', 'cinematic-bars', 'runtime-diag', 'haptic-button',
+      'career-level', 'start-save-meta', 'new-game-button', 'save-button', 'career-rank', 'career-xp',
+      'career-xp-fill', 'career-ledger', 'service-medical', 'service-armor', 'service-ammo', 'service-repair',
+      'upgrade-engine', 'upgrade-tires', 'upgrade-brakes', 'race-hud', 'race-status', 'race-time', 'race-checkpoint',
+      'race-place', 'race-button',
     ];
     ids.forEach((id) => {
       this.ui[id] = document.getElementById(id);
@@ -1516,19 +2282,33 @@ export class Game {
     this.minimap = this.ui.minimap.getContext('2d');
     this.ui['speed-ring'].style.strokeDasharray = '301.59';
 
-    this.ui['start-button'].addEventListener('click', () => this.startGame());
+    this.ui['start-button'].addEventListener('click', () => this.startGame({ loadSave: true }));
+    this.ui['new-game-button'].addEventListener('click', () => this.handleNewGameRequest());
     this.ui['resume-button'].addEventListener('click', () => this.setPaused(false));
     this.ui['quality-button'].addEventListener('click', () => this.toggleQuality());
     this.ui['haptic-button'].addEventListener('click', () => this.toggleHaptics());
+    this.ui['save-button'].addEventListener('click', () => this.saveNow('manual', { silent: false }));
+    this.ui['race-button'].addEventListener('click', () => {
+      if (this.race) this.abortStreetRace('已放弃竞速');
+      else this.startStreetRace();
+    });
     this.ui['reset-button'].addEventListener('click', () => {
       this.setPaused(false);
-      this.respawn('已回到 STARFISH COAST');
+      this.resetCareerProgress();
     });
+    this.ui['service-medical'].addEventListener('click', () => this.purchaseMedical());
+    this.ui['service-armor'].addEventListener('click', () => this.purchaseArmor());
+    this.ui['service-ammo'].addEventListener('click', () => this.purchaseAmmo());
+    this.ui['service-repair'].addEventListener('click', () => this.purchaseRepair());
+    this.ui['upgrade-engine'].addEventListener('click', () => this.purchaseUpgrade('engine'));
+    this.ui['upgrade-tires'].addEventListener('click', () => this.purchaseUpgrade('tires'));
+    this.ui['upgrade-brakes'].addEventListener('click', () => this.purchaseUpgrade('brakes'));
     this.ui['help-button'].addEventListener('click', () => this.setPaused(true));
     document.getElementById('pose-button')?.addEventListener('click', () => this.togglePoseStudio());
     this.ui['sound-button'].addEventListener('click', () => this.toggleMute());
     this.updateQualityButton();
     this.updateHapticsButton();
+    this.updateCareerHud();
     this.updateTouchHud();
     this.updateActionLabels();
   }
@@ -1658,6 +2438,7 @@ export class Game {
     });
     window.addEventListener('pagehide', () => {
       if (this.studioMode) this.togglePoseStudio(false);
+      this.saveSynchronously('pagehide');
       if (this.started && !this.paused) this.setPaused(true);
       this.releaseWakeLock();
     });
@@ -1980,14 +2761,16 @@ export class Game {
     knob.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`;
   }
 
-  startGame() {
+  startGame(options = {}) {
     if (this.started) return;
     this.started = true;
+    const saveToRestore = options.loadSave === false ? null : this.pendingSave;
     this.qualityWarmupUntil = performance.now() + 10000;
     this.renderScale = 1;
     this.resize();
     this.ui['start-screen'].classList.add('gone');
     document.getElementById('game-shell')?.classList.remove('not-started');
+    const restored = saveToRestore ? this.applySaveData(saveToRestore) : false;
     this.updateHud();
     this.drawMinimap();
     this.audio.start().then(() => {
@@ -2002,10 +2785,17 @@ export class Game {
     this.updateTouchHud();
     this.updateOrientationHint();
     this.requestWakeLock();
-    this.showSubtitle(this.touchMode
-      ? '<b>触控驾驶</b> · 左侧轮盘移动，右侧按键互动；推满轮盘自动冲刺。'
-      : '<b>日落大道</b> · 抢下街边那辆车，接第一单海滨快递。', 6.5);
-    this.toast('城市已解锁 · 第一单在等你');
+    if (restored) {
+      this.showSubtitle(`<b>生涯已恢复</b> · LEVEL ${this.career.level} · 城市还在等你。`, 4.5);
+      this.toast(`继续生涯 · 完成 ${this.career.completedContracts} 单 · $${formatMoney(this.cash)}`);
+    } else {
+      this.showSubtitle(this.touchMode
+        ? '<b>触控驾驶</b> · 左侧轮盘移动，右侧按键互动；推满轮盘自动冲刺。'
+        : '<b>日落大道</b> · 抢下街边那辆车，接第一单海滨快递。', 6.5);
+      this.toast('城市已解锁 · 第一单在等你');
+    }
+    this.updateCareerHud();
+    this.scheduleSave('session-start', 900);
   }
 
   togglePoseStudio(force) {
@@ -2053,6 +2843,7 @@ export class Game {
       this.audio.stopRadio();
       this.releaseWakeLock();
       if (!this.isMobile && document.pointerLockElement) document.exitPointerLock();
+      this.scheduleSave('pause', 120);
     } else {
       this.lastRenderTime = 0;
       this.lastFrameTime = performance.now();
@@ -2377,6 +3168,7 @@ export class Game {
     // violence, gunfire and lethal driving are the crimes that summon police.
     this.ui['drive-hud'].classList.add('visible');
     this.cinematicBars(0.7);
+    this.scheduleSave('vehicle-entered', 500);
   }
 
   ejectDriver(car, options = {}) {
@@ -2520,6 +3312,7 @@ export class Game {
     this.updateTouchHud();
     if (this.playerUpgradePending) this.tryUpgradePlayerModel();
     this.toast('已下车');
+    this.scheduleSave('vehicle-exited', 500);
   }
 
   updateRadioHud() {
@@ -2613,6 +3406,7 @@ export class Game {
     this.setObjectiveState('pickup');
     this.updateContractHud();
     this.showSubtitle(`<b>新合同 · ${contract.title}</b> · ${contract.client} 在 ${contract.pickup.road} 等你。`, 4.2);
+    this.scheduleSave('contract-start', 400);
   }
 
   beginContractDelivery() {
@@ -2627,6 +3421,7 @@ export class Game {
     this.audio.tone(530, 0.11, 'triangle', 0.035);
     this.toast(`已接货 · <b>${this.formatContractTime(contract.time)}</b> 内送达`);
     this.showSubtitle(`<b>${contract.title}</b> · 货已上车，沿导航驶向 ${contract.dropoff.road}。`, 4.2);
+    this.scheduleSave('cargo-picked-up', 350);
   }
 
   completeContract() {
@@ -2638,6 +3433,7 @@ export class Game {
     const reward = contract.reward + timeBonus + streakBonus;
     this.cash += reward;
     this.contractTotalEarned += reward;
+    const careerResult = this.career.recordContractCompleted(reward);
     this.mission.streak += 1;
     this.mission.lastResult = 'complete';
     this.mission.nextIndex = (contract.index + 1) % this.contracts.length;
@@ -2649,8 +3445,10 @@ export class Game {
     this.updateContractHud();
     this.audio.tone(660, 0.12, 'triangle', 0.04);
     setTimeout(() => this.audio.tone(880, 0.16, 'triangle', 0.035), 110);
-    this.toast(`合同完成 · <b>+$${formatMoney(reward)}</b> · 连送 x${this.mission.streak}`);
+    this.toast(`合同完成 · <b>+$${formatMoney(reward)}</b> · 连送 x${this.mission.streak}${careerResult.leveledUp ? ' · <b>LEVEL UP</b>' : ''}`);
     this.showSubtitle(`<b>DELIVERY COMPLETE</b> · ${contract.client} 已签收。剩余时间奖励 $${formatMoney(timeBonus)}。`, 4.2);
+    this.updateCareerHud();
+    this.scheduleSave('contract-complete', 250);
     this.cinematicBars(0.8);
   }
 
@@ -2658,6 +3456,7 @@ export class Game {
     const contract = this.mission.active;
     if (!contract || this.mission.phase !== 'deliver') return;
     this.mission.streak = 0;
+    this.career.recordContractFailed();
     this.mission.lastResult = 'expired';
     this.mission.nextIndex = (contract.index + 1) % this.contracts.length;
     this.mission.phase = 'intermission';
@@ -2668,6 +3467,8 @@ export class Game {
     this.audio.tone(95, 0.22, 'sawtooth', 0.035);
     this.toast('合同超时 · <b>连送中断</b>');
     this.showSubtitle('<b>DELIVERY EXPIRED</b> · 客户取消了订单，准备接下一单。', 3.8);
+    this.updateCareerHud();
+    this.scheduleSave('contract-failed', 250);
   }
 
   resetMission() {
@@ -2799,6 +3600,7 @@ export class Game {
     }
     if (this.mode === 'foot') this.updateFoot(dt);
     else this.updateDriving(dt);
+    this.updateStreetRace(dt);
     this.updateWeapon(dt);
     this.updatePickups(dt);
     this.updateTraffic(dt);
@@ -2819,6 +3621,12 @@ export class Game {
     this.damageFlash = Math.max(0, this.damageFlash - dt * 2.8);
     this.ui['damage-vignette'].style.opacity = String(this.damageFlash * 0.72);
     this.audio.updateVehicle(this.vehicleSpeed, this.getThrottle(), this.mode === 'vehicle');
+
+    this.saveAccumulator += dt;
+    if (this.saveAccumulator >= 20) {
+      this.saveAccumulator = 0;
+      this.scheduleSave('autosave', 0);
+    }
 
     this.hudAccumulator += dt;
     this.mapAccumulator += dt;
@@ -3066,27 +3874,38 @@ export class Game {
     }
     const data = car.userData.vehicle;
     const config = data.config;
+    if (this.race?.phase === 'countdown') {
+      this.vehicleSpeed = 0;
+      data.speed = 0;
+      updateVehicleVisual(car, 0, 0, dt);
+      return;
+    }
+    const upgrades = this.career.stats().driving;
+    const acceleration = config.acceleration * upgrades.acceleration;
+    const brakePower = config.brakePower * upgrades.braking;
+    const maxSpeed = config.maxSpeed * upgrades.maxSpeed;
+    const handling = config.handling * upgrades.handling;
     const throttle = this.getThrottle();
     const steering = this.getSteering();
     const handbrake = Boolean(this.keys.Space || this.touch.brake);
     const oldSpeed = this.vehicleSpeed;
 
     if (throttle > 0) {
-      if (this.vehicleSpeed < 0) this.vehicleSpeed += config.brakePower * dt;
-      else this.vehicleSpeed += config.acceleration * throttle * dt;
+      if (this.vehicleSpeed < 0) this.vehicleSpeed += brakePower * dt;
+      else this.vehicleSpeed += acceleration * throttle * dt;
     } else if (throttle < 0) {
-      if (this.vehicleSpeed > 0) this.vehicleSpeed += config.brakePower * throttle * dt;
-      else this.vehicleSpeed += config.acceleration * 0.46 * throttle * dt;
+      if (this.vehicleSpeed > 0) this.vehicleSpeed += brakePower * throttle * dt;
+      else this.vehicleSpeed += acceleration * 0.46 * throttle * dt;
     } else {
       this.vehicleSpeed = damp(this.vehicleSpeed, 0, handbrake ? 4.8 : 0.82, dt);
     }
     if (handbrake) this.vehicleSpeed = damp(this.vehicleSpeed, 0, 2.5, dt);
-    this.vehicleSpeed = clamp(this.vehicleSpeed, -config.maxSpeed * 0.34, config.maxSpeed);
+    this.vehicleSpeed = clamp(this.vehicleSpeed, -maxSpeed * 0.34, maxSpeed);
     data.speed = this.vehicleSpeed;
     data.steering = steering;
 
     if (Math.abs(this.vehicleSpeed) > 0.4) {
-      const turnRate = config.handling * 0.52 * clamp(Math.abs(this.vehicleSpeed) / 5, 0.16, 1.25);
+      const turnRate = handling * 0.52 * clamp(Math.abs(this.vehicleSpeed) / 5, 0.16, 1.25);
       car.rotation.y -= steering * turnRate * dt * Math.sign(this.vehicleSpeed) * (handbrake ? 1.42 : 1);
     }
 
@@ -3120,6 +3939,7 @@ export class Game {
 
     for (const other of this.vehicles) {
       if (other === car || !other.visible) continue;
+      if (other.userData.raceAI) continue;
       const otherData = other.userData.vehicle;
       const reach = halfLength + otherData.config.length * 0.5 + 2;
       const dx = other.position.x - car.position.x;
@@ -3339,6 +4159,8 @@ export class Game {
 
   updateTraffic(dt) {
     for (const car of this.vehicles) {
+      if (car.userData.raceHidden) continue;
+      if (car.userData.raceAI) continue;
       if (car === this.playerCar) continue;
       const data = car.userData.vehicle;
       if (data.destroyed) {
@@ -4368,6 +5190,7 @@ export class Game {
   }
 
   respawn(message) {
+    if (this.race) this.abortStreetRace('', { silent: true });
     if (this.playerCar) {
       const car = this.playerCar;
       car.userData.vehicle.isPlayer = false;
@@ -4471,7 +5294,9 @@ export class Game {
 
     this.resetMission();
     this.updateHud();
+    this.updateCareerHud();
     this.drawMinimap();
+    this.scheduleSave('respawn', 450);
   }
 
   getCameraTarget() {

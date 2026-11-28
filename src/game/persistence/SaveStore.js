@@ -1,0 +1,184 @@
+const DB_NAME = 'vice-horizon';
+const DB_VERSION = 1;
+const STORE_NAME = 'saves';
+const PRIMARY_KEY = 'primary';
+const LOCAL_KEY = 'vice-horizon-save-v2';
+export const SAVE_SCHEMA_VERSION = 2;
+
+function clone(value) {
+  return value == null ? value : JSON.parse(JSON.stringify(value));
+}
+
+function isValidSave(value) {
+  return Boolean(value && typeof value === 'object' && value.schemaVersion === SAVE_SCHEMA_VERSION);
+}
+
+const migrations = {
+  1: (save) => ({
+    ...save,
+    schemaVersion: 2,
+    checkpoint: save.checkpoint ?? 'legacy',
+    career: save.career ?? {
+      level: 1,
+      xp: 0,
+      completedContracts: 0,
+      failedContracts: 0,
+      completedRaces: 0,
+      raceWins: 0,
+      bestRaceTime: 0,
+      totalEarned: 0,
+      totalSpent: 0,
+      upgrades: { engine: 0, tires: 0, brakes: 0 },
+    },
+  }),
+};
+
+function migrateSave(value) {
+  if (!value || typeof value !== 'object') return null;
+  let save = clone(value);
+  while (Number(save.schemaVersion) < SAVE_SCHEMA_VERSION) {
+    const migration = migrations[save.schemaVersion];
+    if (!migration) return null;
+    save = migration(save);
+  }
+  return isValidSave(save) ? save : null;
+}
+
+/**
+ * Versioned save storage with a synchronous localStorage mirror.
+ *
+ * IndexedDB is the primary store, but mobile browsers may terminate the page
+ * immediately after pagehide. The localStorage mirror is written first so a
+ * checkpoint is never lost while waiting for an IndexedDB transaction.
+ */
+export class SaveStore {
+  constructor() {
+    this.dbPromise = null;
+  }
+
+  openDatabase() {
+    if (!('indexedDB' in window)) return Promise.resolve(null);
+    if (this.dbPromise) return this.dbPromise;
+    this.dbPromise = new Promise((resolve) => {
+      let request;
+      try {
+        request = indexedDB.open(DB_NAME, DB_VERSION);
+      } catch {
+        resolve(null);
+        return;
+      }
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains(STORE_NAME)) db.createObjectStore(STORE_NAME);
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => resolve(null);
+      request.onblocked = () => resolve(null);
+    });
+    return this.dbPromise;
+  }
+
+  readLocal() {
+    try {
+      const raw = window.localStorage.getItem(LOCAL_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return migrateSave(parsed);
+    } catch {
+      return null;
+    }
+  }
+
+  writeLocal(save) {
+    try {
+      window.localStorage.setItem(LOCAL_KEY, JSON.stringify(save));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async readDatabase() {
+    const db = await this.openDatabase();
+    if (!db) return null;
+    return new Promise((resolve) => {
+      try {
+        const transaction = db.transaction(STORE_NAME, 'readonly');
+        const request = transaction.objectStore(STORE_NAME).get(PRIMARY_KEY);
+        request.onsuccess = () => resolve(migrateSave(request.result));
+        request.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  async read() {
+    const [databaseSave, localSave] = await Promise.all([
+      this.readDatabase().catch(() => null),
+      Promise.resolve(this.readLocal()),
+    ]);
+    if (!databaseSave) return clone(localSave);
+    if (!localSave) return clone(databaseSave);
+    return clone((localSave.savedAt ?? 0) > (databaseSave.savedAt ?? 0) ? localSave : databaseSave);
+  }
+
+  async write(save) {
+    if (!isValidSave(save)) throw new Error('Refusing to write an incompatible save schema.');
+    const record = clone(save);
+    record.savedAt = Date.now();
+    const localWritten = this.writeLocal(record);
+    const db = await this.openDatabase();
+    if (!db) {
+      if (!localWritten) throw new Error('Browser storage is unavailable.');
+      return record;
+    }
+    const databaseWritten = await new Promise((resolve) => {
+      try {
+        const transaction = db.transaction(STORE_NAME, 'readwrite');
+        transaction.objectStore(STORE_NAME).put(record, PRIMARY_KEY);
+        transaction.oncomplete = () => resolve(true);
+        transaction.onerror = () => resolve(false);
+        transaction.onabort = () => resolve(false);
+      } catch {
+        resolve(false);
+      }
+    });
+    if (!databaseWritten && !localWritten) throw new Error('Browser storage is unavailable.');
+    return record;
+  }
+
+  async clear() {
+    try {
+      window.localStorage.removeItem(LOCAL_KEY);
+    } catch {
+      // Storage can be disabled in private mode.
+    }
+    const db = await this.openDatabase();
+    if (!db) return;
+    await new Promise((resolve) => {
+      try {
+        const transaction = db.transaction(STORE_NAME, 'readwrite');
+        transaction.objectStore(STORE_NAME).delete(PRIMARY_KEY);
+        transaction.oncomplete = () => resolve();
+        transaction.onerror = () => resolve();
+        transaction.onabort = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
+}
+
+export function saveSummary(save) {
+  if (!isValidSave(save)) return null;
+  return {
+    savedAt: save.savedAt ?? 0,
+    playTime: save.playTime ?? 0,
+    cash: save.cash ?? 0,
+    level: save.career?.level ?? 1,
+    xp: save.career?.xp ?? 0,
+    completedContracts: save.career?.completedContracts ?? 0,
+    checkpoint: save.checkpoint ?? 'manual',
+  };
+}

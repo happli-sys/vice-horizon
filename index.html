@@ -84,7 +84,17 @@
           </div>
         </section>
 
-        <section class="wallet" id="wallet"><span>CASH</span><b>$25,480</b></section>
+        <section class="race-hud" id="race-hud" hidden aria-live="polite">
+          <span>STREET RACE</span>
+          <b id="race-status">READY</b>
+          <div>
+            <strong id="race-time">00:00.0</strong>
+            <span id="race-checkpoint">CP 1 / 6</span>
+            <span id="race-place">P1</span>
+          </div>
+        </section>
+
+        <section class="wallet" id="wallet"><span>CASH</span><b>$25,480</b><small id="career-level">LV 1 · 0 XP</small></section>
 
         <div class="wanted" id="wanted" aria-label="通缉等级">
           <span class="wanted-label">HEAT</span>
@@ -123,6 +133,8 @@
             <h1><span>VICE</span><span>HORIZON</span></h1>
             <p class="start-sub">The city is loud. The streets are yours.</p>
             <button id="start-button" class="primary-button" type="button"><span>进入城市</span><i>→</i></button>
+            <button id="new-game-button" class="ghost-button start-new-game" type="button" hidden>开始新游戏</button>
+            <div class="start-save-meta" id="start-save-meta" hidden></div>
             <div class="start-controls start-controls-desktop">
               <span><b>WASD</b> 移动 / 驾驶</span>
               <span><b>鼠标 / 右键拖动</b> 视角</span>
@@ -155,8 +167,32 @@
             <div class="pause-options">
               <button class="ghost-button" id="quality-button" type="button">画质：电影级</button>
               <button class="ghost-button touch-setting" id="haptic-button" type="button">震动：开启</button>
+              <button class="ghost-button" id="race-button" type="button">街头竞速</button>
+              <button class="ghost-button" id="save-button" type="button">保存进度</button>
               <button class="ghost-button" id="reset-button" type="button">重置进度并回到出生点</button>
             </div>
+            <section class="career-panel" id="career-panel" aria-label="生涯与车辆升级">
+              <div class="career-head">
+                <div>
+                  <span class="eyebrow">CAREER / GARAGE</span>
+                  <strong id="career-rank">LEVEL 1 · STREET RUNNER</strong>
+                </div>
+                <b id="career-xp">0 / 900 XP</b>
+              </div>
+              <div class="career-progress"><i id="career-xp-fill"></i></div>
+              <div class="career-ledger" id="career-ledger">完成 0 单 · 累计收入 $0 · 失败 0 单</div>
+              <div class="career-actions">
+                <button class="ghost-button" id="service-medical" type="button">医疗 $120</button>
+                <button class="ghost-button" id="service-armor" type="button">护甲 $320</button>
+                <button class="ghost-button" id="service-ammo" type="button">补弹 $90</button>
+                <button class="ghost-button" id="service-repair" type="button">修车 $260</button>
+              </div>
+              <div class="career-actions career-upgrades">
+                <button class="ghost-button" id="upgrade-engine" type="button">引擎 Lv0 · $2,100</button>
+                <button class="ghost-button" id="upgrade-tires" type="button">轮胎 Lv0 · $1,600</button>
+                <button class="ghost-button" id="upgrade-brakes" type="button">刹车 Lv0 · $1,400</button>
+              </div>
+            </section>
             <div class="control-grid control-grid-desktop">
               <span><b>W A S D</b><em>移动 / 驾驶</em></span>
               <span><b>鼠标 / 右键拖动 / 方向键</b><em>自由环顾</em></span>
