@@ -197,8 +197,7 @@ export function preloadInitialCharacters(onProgress = null) {
 }
 
 export function preloadCrowdCharacters(onProgress = null) {
-  const loaded = Object.keys(DETAILED_CHARACTERS).filter((key) => key === 'player' || detailedCharacterModels.has(key));
-  const remaining = Object.keys(DETAILED_CHARACTERS).filter((key) => !loaded.includes(key));
+  const remaining = Object.keys(DETAILED_CHARACTERS).filter((key) => !detailedCharacterModels.has(key));
   return preloadCharacterSet(remaining, onProgress, 15000);
 }
 

@@ -38,6 +38,19 @@ import {
 const CAR_COLORS = [0xa91f38, 0x1f5d78, 0xd8d3ca, 0x26364d, 0x8f3b2f, 0x3e6757, 0xb72e47, 0x202127, 0xc99538];
 const PLAYER_WALK_SPEED = 2.55;
 const PLAYER_RUN_SPEED = 9.6;
+const PLAYER_CHARACTER_OPTIONS = {
+  isPlayer: true,
+  seed: 0.33,
+  skin: 0xc88d6c,
+  hair: 0x1c1617,
+  shirt: 0xf1e6d4,
+  jacket: 0x18171c,
+  pants: 0x263348,
+  height: 1.02,
+  style: 'player',
+  variant: 'player',
+  idleStyle: 'natural',
+};
 
 // Courier loops use broad map coordinates and are snapped to the nearest OSM
 // traffic route at runtime, so contracts never point into a building.
@@ -244,6 +257,7 @@ export class Game {
     this.orientationHintDismissed = false;
     this.stopTouchFire = null;
     this.wakeLock = null;
+    this.playerUpgradePending = false;
     this.debugMode = new URLSearchParams(window.location.search).has('debug');
     this.perfFrames = 0;
     this.perfTime = 0;
@@ -310,7 +324,7 @@ export class Game {
       this.setLoadingProgress(percent, '正在生成南滩街区', `${loaded} / ${total} 个城市资源已完成`);
     }, charactersPromise);
     await Promise.all([environmentPromise, worldPromise]);
-    preloadCrowdCharacters().catch(() => {});
+    preloadCrowdCharacters().then(() => this.tryUpgradePlayerModel()).catch(() => {});
     this.setLoadingProgress(90, '正在建立碰撞与小地图', '最后整理街区数据');
     this.poseStudio = new PoseStudio(this);
     this.setupInput();
@@ -450,19 +464,7 @@ export class Game {
     this.drivingColliderIndex = this.buildColliderIndex(this.drivingColliders);
     this.cameraColliderIndex = this.buildBoxIndex(this.city.collisionBoxes, 96);
     await characterPromise;
-    this.player = createDetailedCharacter({
-      isPlayer: true,
-      seed: 0.33,
-      skin: 0xc88d6c,
-      hair: 0x1c1617,
-      shirt: 0xf1e6d4,
-      jacket: 0x18171c,
-      pants: 0x263348,
-      height: 1.02,
-      style: 'player',
-      variant: 'player',
-      idleStyle: 'natural',
-    });
+    this.player = createDetailedCharacter(PLAYER_CHARACTER_OPTIONS);
     this.player.position.copy(this.city.spawn);
     this.player.position.y = this.city.getGroundHeight(this.city.spawn.x, this.city.spawn.z);
     this.player.rotation.y = this.city.spawnYaw;
@@ -2291,6 +2293,7 @@ export class Game {
     this.audio.stopRadio();
     this.audio.exit();
     this.updateTouchHud();
+    if (this.playerUpgradePending) this.tryUpgradePlayerModel();
     this.toast('已下车');
   }
 
@@ -2803,6 +2806,7 @@ export class Game {
       onFootstep: (intensity) => this.audio.footstep(intensity),
     });
     this.player.userData.character.walking = this.footSpeed > 0.1;
+    if (this.playerUpgradePending && this.footSpeed <= 0.5) this.tryUpgradePlayerModel();
     this.vehicleSpeed = 0;
   }
 
@@ -4114,6 +4118,30 @@ export class Game {
     }, duration * 1000);
   }
 
+  tryUpgradePlayerModel() {
+    if (!this.player || this.player.userData.rig?.type === 'gltf') return false;
+    if (this.mode !== 'foot' || this.carjackState || this.studioMode || this.footSpeed > 0.5) {
+      this.playerUpgradePending = true;
+      return false;
+    }
+    const previous = this.player;
+    const upgraded = createDetailedCharacter(PLAYER_CHARACTER_OPTIONS);
+    if (upgraded.userData.rig?.type !== 'gltf') return false;
+    upgraded.position.copy(previous.position);
+    upgraded.rotation.copy(previous.rotation);
+    upgraded.visible = previous.visible;
+    this.scene.add(upgraded);
+    releaseBlobShadows(previous);
+    this.scene.remove(previous);
+    this.player = upgraded;
+    this.playerUpgradePending = false;
+    if (this.weapon.equipped) {
+      const rig = this.player.userData.rig;
+      if (rig?.weapon) rig.weapon.group.visible = true;
+    }
+    return true;
+  }
+
   respawn(message) {
     if (this.playerCar) {
       const car = this.playerCar;
@@ -4162,6 +4190,7 @@ export class Game {
     this.ui.wallet.querySelector('b').textContent = `$${formatMoney(this.cash)}`;
     this.resetMission();
     this.worldResetPending = true;
+    if (this.playerUpgradePending) this.tryUpgradePlayerModel();
     this.toast(message === 'BUSTED' ? '你被逮捕了 · 存档已重置' : '你被送回了 SOUTH BEACH · 世界已重置');
     this.showSubtitle(message === 'BUSTED' ? '<b>BUSTED</b> · 这次算你走运。' : '<b>WASTED</b> · 城市不会为你停下。', 3.2);
   }
