@@ -1,4 +1,4 @@
-const CACHE_NAME = 'vice-horizon-v2';
+const CACHE_NAME = 'vice-horizon-v3';
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) => event.waitUntil((async () => {

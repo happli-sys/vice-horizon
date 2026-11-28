@@ -6,7 +6,7 @@ const loadingStatus = document.getElementById('loading-status');
 const loadingDetail = document.getElementById('loading-detail');
 const retryButton = document.getElementById('loading-retry');
 let settled = false;
-const OFFLINE_CACHE = 'vice-horizon-v2';
+const OFFLINE_CACHE = 'vice-horizon-v3';
 
 function showBootError(error, timedOut = false) {
   if (!loading) return;
@@ -68,6 +68,11 @@ async function warmRuntimeCache() {
 }
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  const wasControlled = Boolean(navigator.serviceWorker.controller);
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    // A newly deployed worker should not leave the current tab on stale JS.
+    if (wasControlled) location.reload();
+  });
   navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`).catch(() => {
     // Offline caching is optional; the game still works without it.
   });

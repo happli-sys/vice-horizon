@@ -11,6 +11,7 @@ export const CinematicGradeShader = {
     intensity: { value: 1 },
     resolution: { value: [1, 1] },
     saturation: { value: 1.075 },
+    contrast: { value: 1.065 },
     grain: { value: 0.012 },
     chromatic: { value: 0.00055 },
     vignette: { value: 0.3 },
@@ -32,6 +33,7 @@ export const CinematicGradeShader = {
     uniform float intensity;
     uniform vec2 resolution;
     uniform float saturation;
+    uniform float contrast;
     uniform float grain;
     uniform float chromatic;
     uniform float vignette;
@@ -67,7 +69,7 @@ export const CinematicGradeShader = {
 
       // Gentle filmic separation without crushing blacks or clipping neon.
       color = mix(vec3(luma), color, saturation);
-      color = (color - 0.5) * 1.065 + 0.5;
+      color = (color - 0.5) * contrast + 0.5;
       color = max(color, vec3(0.0));
 
       float vig = smoothstep(0.92, 0.26, length(centered * vec2(1.12, 0.92)));

@@ -367,7 +367,7 @@ export class Game {
       powerPreference: 'high-performance',
       alpha: false,
     });
-    const pixelCap = new URLSearchParams(window.location.search).has('lowres') ? 1.45 : (this.isMobile ? 1.5 : 1.8);
+    const pixelCap = new URLSearchParams(window.location.search).has('lowres') ? 1.45 : (this.isMobile ? 2.25 : 1.8);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, pixelCap));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -438,9 +438,17 @@ export class Game {
   setupPostProcessing() {
     this.composer = new EffectComposer(this.renderer);
     this.renderPass = new RenderPass(this.scene, this.camera);
-    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.42, 0.68, 0.92);
+    this.bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(window.innerWidth, window.innerHeight),
+      this.isMobile ? 0.32 : 0.42,
+      this.isMobile ? 0.56 : 0.68,
+      this.isMobile ? 0.95 : 0.92,
+    );
     this.cinematicGradePass = new ShaderPass(CinematicGradeShader);
     this.cinematicGradePass.uniforms.resolution.value = new THREE.Vector2(window.innerWidth, window.innerHeight);
+    this.cinematicGradePass.uniforms.saturation.value = this.isMobile ? 1.12 : 1.075;
+    this.cinematicGradePass.uniforms.contrast.value = this.isMobile ? 1.105 : 1.065;
+    this.cinematicGradePass.uniforms.grain.value = this.isMobile ? 0.007 : 0.012;
     // The final pass performs ACES and sRGB itself, so no second fullscreen
     // OutputPass is needed. toneMapped=false prevents Three from injecting a
     // second automatic tone-mapping stage into the ShaderMaterial.
@@ -1929,10 +1937,9 @@ export class Game {
     const height = window.innerHeight;
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
-    const mobile = window.innerWidth < 760;
     this.basePixelRatio = Math.min(
       window.devicePixelRatio || 1,
-      this.quality === 'cinematic' ? (mobile ? 1.5 : 1.8) : (mobile ? 1.1 : 1.25),
+      this.quality === 'cinematic' ? (this.isMobile ? 2.25 : 1.8) : (this.isMobile ? 1.15 : 1.25),
     );
     const ratio = this.basePixelRatio * this.renderScale;
     this.renderer.setPixelRatio(ratio);
