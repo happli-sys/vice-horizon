@@ -65,7 +65,19 @@ npm run preview
 - 自动识别 iPhone、Android、iPadOS 桌面模式和横屏触控设备，无需手动切换模式。
 - 左侧轮盘控制移动 / 油门与转向，推到底自动进入冲刺；拖动画面旋转第三人称镜头。
 - 右侧 `E` 负责上车 / 下车，`JUMP` 在步行时跳跃、驾驶时作为手刹，`HIT / FIRE` 根据是否拔枪切换出拳或射击，`GUN` 拔枪 / 收枪。
-- 手机默认启用流畅画质，并显示横屏视野提示、触控安全区和操作震动反馈。
+- 手机默认启用电影级画质与 Bloom，可在暂停菜单切到流畅模式；同时显示横屏视野提示、触控安全区和操作震动反馈。
+
+## 加载与国内访问
+
+- 启动时 HDR 和人物模型有 7–8 秒超时；加载失败会自动使用程序化天空或低模人物，不会卡死在加载页。
+- 城市数据会写入浏览器缓存；成功进入过游戏后，Service Worker 会缓存页面与资源，后续启动更快。
+- 若手机在国内直接打开 `github.io` 长时间无响应，通常是 GitHub Pages 网络不稳定。代码仓库仍保留在 GitHub，建议额外部署到 Cloudflare Pages、腾讯 EdgeOne Pages 或国内对象存储/CDN，并绑定可访问的域名。
+
+### Cloudflare Pages 镜像
+
+1. 在 Cloudflare Dashboard 进入 `Workers & Pages`，选择 `Create` → `Pages` → `Connect to Git`。
+2. 选择 `happli-sys/vice-horizon`，构建命令填 `npm run build`，输出目录填 `dist`，Node.js 版本选 22。
+3. 部署完成后会得到 `*.pages.dev` 地址；如需长期稳定访问，可绑定自己的域名。
 
 ## 姿势 / 镜头工作室
 

@@ -8,7 +8,7 @@ import { CinematicGradeShader } from '../render/CinematicGrade.js';
 import { createRealCity } from '../world/realCity.js';
 import { PoseStudio } from './PoseStudio.js';
 import { createVehicle, updateVehicleVisual, setVehicleDoorOpen, upgradeHeroVehicle, vehicleTypeForArea, VEHICLE_CONFIGS } from '../world/vehicles.js';
-import { createCharacter, createDetailedCharacter, animateCharacter, playCharacterAction, cancelCharacterAction, poseCharacterReach, preloadDetailedCharacters } from '../world/characters.js';
+import { createCharacter, createDetailedCharacter, animateCharacter, playCharacterAction, cancelCharacterAction, poseCharacterReach, preloadInitialCharacters, preloadCrowdCharacters } from '../world/characters.js';
 import { createVehicleEffects } from '../world/effects.js';
 import { initBlobShadowSystem, releaseBlobShadows, updateBlobShadows } from '../world/shadows.js';
 import { MAT } from '../world/materials.js';
@@ -89,6 +89,22 @@ function disposeVehicleGeometry(vehicle) {
 function smooth01(value) {
   const t = clamp(value, 0, 1);
   return t * t * (3 - 2 * t);
+}
+
+function withTimeout(promise, milliseconds, message) {
+  return new Promise((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error(message)), milliseconds);
+    promise.then(
+      (value) => {
+        window.clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        window.clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
 }
 
 function sceneEnvironment(game, texture) {
@@ -236,7 +252,7 @@ export class Game {
     this.perfRenderSum = 0;
     const params = new URLSearchParams(window.location.search);
     this.postDisabled = params.has('nopost');
-    this.quality = this.isMobile || this.postDisabled ? 'performance' : 'cinematic';
+    this.quality = this.postDisabled ? 'performance' : 'cinematic';
     this.mapAccumulator = 0;
     this.hudAccumulator = 0;
     this.ambientAccumulator = 0;
@@ -279,11 +295,23 @@ export class Game {
 
   async boot() {
     this.setupRenderer();
-    await this.createEnvironment();
+    this.setLoadingProgress(4, '正在启动 WebGL', '初始化渲染器与城市画布');
     this.setupPostProcessing();
     this.setupUI();
-    await preloadDetailedCharacters();
-    await this.createWorld();
+    this.setLoadingProgress(8, '正在下载角色资源', '首次进入会缓存到浏览器');
+    const charactersPromise = preloadInitialCharacters((loaded, total) => {
+      const percent = 8 + (loaded / Math.max(1, total)) * 42;
+      this.setLoadingProgress(percent, '正在下载初始角色', `${loaded} / ${total} 个模型已完成`);
+    });
+    const environmentPromise = this.createEnvironment();
+    this.setLoadingProgress(54, '正在准备城市材质', '加载道路、建筑与海岸纹理');
+    const worldPromise = this.createWorld((loaded, total) => {
+      const percent = 56 + (loaded / Math.max(1, total)) * 29;
+      this.setLoadingProgress(percent, '正在生成南滩街区', `${loaded} / ${total} 个城市资源已完成`);
+    }, charactersPromise);
+    await Promise.all([environmentPromise, worldPromise]);
+    preloadCrowdCharacters().catch(() => {});
+    this.setLoadingProgress(90, '正在建立碰撞与小地图', '最后整理街区数据');
     this.poseStudio = new PoseStudio(this);
     this.setupInput();
     this.setupTouchControls();
@@ -302,9 +330,21 @@ export class Game {
     window.__VICE_HORIZON__ = this;
     this.clock.start();
     this.renderer.setAnimationLoop(this.boundFrame);
+    this.setLoadingProgress(100, '城市已就绪', '正在进入日落大道');
     requestAnimationFrame(() => {
       document.getElementById('loading')?.classList.add('gone');
     });
+  }
+
+  setLoadingProgress(percent, title, detail) {
+    const loading = document.getElementById('loading');
+    if (!loading) return;
+    loading.classList.add('progress');
+    loading.style.setProperty('--load-progress', `${clamp(percent, 0, 100)}%`);
+    const status = document.getElementById('loading-status');
+    const detailNode = document.getElementById('loading-detail');
+    if (status && title) status.textContent = title;
+    if (detailNode && detail) detailNode.textContent = detail;
   }
 
   setupRenderer() {
@@ -313,7 +353,7 @@ export class Game {
       powerPreference: 'high-performance',
       alpha: false,
     });
-    const pixelCap = new URLSearchParams(window.location.search).has('lowres') ? 1.45 : (this.isMobile ? 1.25 : 1.8);
+    const pixelCap = new URLSearchParams(window.location.search).has('lowres') ? 1.45 : (this.isMobile ? 1.5 : 1.8);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, pixelCap));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -330,7 +370,11 @@ export class Game {
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     pmrem.compileEquirectangularShader();
     try {
-      const hdr = await new HDRLoader().loadAsync(`${import.meta.env.BASE_URL}assets/hdri/the_sky_is_on_fire_1k.hdr`);
+      const hdr = await withTimeout(
+        new HDRLoader().loadAsync(`${import.meta.env.BASE_URL}assets/hdri/the_sky_is_on_fire_1k.hdr`),
+        7000,
+        'HDR environment timed out',
+      );
       hdr.mapping = THREE.EquirectangularReflectionMapping;
       this.environmentTexture = pmrem.fromEquirectangular(hdr).texture;
       hdr.dispose();
@@ -393,9 +437,9 @@ export class Game {
     this.composer.addPass(this.cinematicGradePass);
   }
 
-  async createWorld() {
+  async createWorld(onAssetProgress = null, characterPromise = Promise.resolve()) {
     initBlobShadowSystem(this.scene);
-    this.city = await createRealCity(this.scene, this.renderer);
+    this.city = await createRealCity(this.scene, this.renderer, { onProgress: onAssetProgress });
     this.effects = createVehicleEffects(this.scene);
     this.waterEdgeX = this.city.waterEdgeX;
     this.worldBounds = this.city.bounds;
@@ -405,6 +449,7 @@ export class Game {
     this.walkingColliderIndex = this.buildColliderIndex(this.walkingColliders);
     this.drivingColliderIndex = this.buildColliderIndex(this.drivingColliders);
     this.cameraColliderIndex = this.buildBoxIndex(this.city.collisionBoxes, 96);
+    await characterPromise;
     this.player = createDetailedCharacter({
       isPlayer: true,
       seed: 0.33,
@@ -1885,7 +1930,7 @@ export class Game {
     const mobile = window.innerWidth < 760;
     this.basePixelRatio = Math.min(
       window.devicePixelRatio || 1,
-      this.quality === 'cinematic' ? (mobile ? 1.25 : 1.8) : (mobile ? 1 : 1.25),
+      this.quality === 'cinematic' ? (mobile ? 1.5 : 1.8) : (mobile ? 1.1 : 1.25),
     );
     const ratio = this.basePixelRatio * this.renderScale;
     this.renderer.setPixelRatio(ratio);

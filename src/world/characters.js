@@ -68,8 +68,8 @@ const DETAILED_CHARACTERS = {
   femaleNeon: `${CHARACTER_ASSET_BASE}human_female_neon.glb`,
   femaleDenim: `${CHARACTER_ASSET_BASE}human_female_denim.glb`,
 };
-let detailedCharacterPromise = null;
 const detailedCharacterModels = new Map();
+const detailedCharacterLoads = new Map();
 
 const _parentWorldQuat = new THREE.Quaternion();
 const _inverseParentQuat = new THREE.Quaternion();
@@ -152,24 +152,61 @@ function aimWeapon(rig) {
   weapon.quaternion.copy(_handQuat).invert().multiply(_weaponQuat);
 }
 
-export function preloadDetailedCharacters() {
-  if (detailedCharacterPromise) return detailedCharacterPromise;
+function loadCharacterModel(loader, url, timeoutMs = 7500) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (gltf) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve(gltf);
+    };
+    const timer = window.setTimeout(() => finish(null), timeoutMs);
+    loader.load(url, (gltf) => finish(gltf), undefined, () => finish(null));
+  });
+}
+
+function loadDetailedCharacter(key, timeoutMs) {
+  if (detailedCharacterModels.has(key)) return Promise.resolve(detailedCharacterModels.get(key));
+  if (detailedCharacterLoads.has(key)) return detailedCharacterLoads.get(key);
   const loader = new GLTFLoader();
   loader.setMeshoptDecoder(MeshoptDecoder);
-  detailedCharacterPromise = Promise.all(
-    Object.entries(DETAILED_CHARACTERS).map(([key, url]) => new Promise((resolve, reject) => {
-      loader.load(url, (gltf) => {
-        detailedCharacterModels.set(key, gltf);
-        resolve();
-      }, undefined, reject);
-    })),
-  ).then(() => detailedCharacterModels);
-  return detailedCharacterPromise;
+  const promise = loadCharacterModel(loader, DETAILED_CHARACTERS[key], timeoutMs).then((gltf) => {
+    if (gltf) detailedCharacterModels.set(key, gltf);
+    return gltf;
+  }).finally(() => detailedCharacterLoads.delete(key));
+  detailedCharacterLoads.set(key, promise);
+  return promise;
+}
+
+function preloadCharacterSet(keys, onProgress, timeoutMs) {
+  const entries = keys.filter((key) => DETAILED_CHARACTERS[key]);
+  let completed = 0;
+  return Promise.all(entries.map(async (key) => {
+    await loadDetailedCharacter(key, timeoutMs);
+    completed += 1;
+    onProgress?.(completed, entries.length);
+  })).then(() => detailedCharacterModels);
+}
+
+export function preloadInitialCharacters(onProgress = null) {
+  // Load the player and two crowd silhouettes first. The remaining crowd
+  // variants continue in the background so a slow mobile connection cannot
+  // hold the entire game hostage.
+  return preloadCharacterSet(['player', 'maleCasual', 'femaleSummer'], onProgress, 7500);
+}
+
+export function preloadCrowdCharacters(onProgress = null) {
+  const loaded = Object.keys(DETAILED_CHARACTERS).filter((key) => key === 'player' || detailedCharacterModels.has(key));
+  const remaining = Object.keys(DETAILED_CHARACTERS).filter((key) => !loaded.includes(key));
+  return preloadCharacterSet(remaining, onProgress, 15000);
 }
 
 function pickDetailedVariant(seed) {
   const variants = ['maleCasual', 'maleValet', 'maleTourist', 'femaleSummer', 'femaleNight', 'femaleNeon', 'femaleDenim'];
-  return variants[Math.floor(seed * 997) % variants.length];
+  const available = variants.filter((key) => detailedCharacterModels.has(key));
+  const pool = available.length ? available : variants;
+  return pool[Math.floor(seed * 997) % pool.length];
 }
 
 let MAT_WEAPON_VERTEX;

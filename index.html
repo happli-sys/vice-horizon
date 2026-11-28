@@ -239,8 +239,10 @@
         <div class="debug-stats" id="debug-stats" hidden></div>
         <div class="loading" id="loading">
           <div class="loading-logo">VH</div>
-          <div class="loading-bar"><i></i></div>
-          <span>GENERATING VICE HORIZON</span>
+          <div class="loading-bar"><i id="loading-bar-fill"></i></div>
+          <span id="loading-status">正在连接城市资源</span>
+          <small id="loading-detail">首次进入需要下载约 17 MB 资源</small>
+          <button class="loading-retry" id="loading-retry" type="button" hidden>重新加载</button>
         </div>
       </div>
     </div>

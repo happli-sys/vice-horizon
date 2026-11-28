@@ -4,6 +4,7 @@ import { MAT, material as cachedMaterial, updatePalmWind } from './materials.js'
 import { createHeroHotelDetails, createStreetDressing, createModularIntersections, createRooftopSkylinePass } from './heroAssets.js';
 
 const DATA_URL = `${import.meta.env.BASE_URL}data/south-beach-osm.json`;
+const CITY_DATA_CACHE_KEY = 'vice-horizon-city-data-v1';
 const OCEAN_EDGE = 1010;
 const LAND_MIN_X = -965;
 const LAND_MAX_Z = 1080;
@@ -167,8 +168,16 @@ function makeOcean(scene) {
   scene.add(ocean);
   return { mesh: ocean, material: mat };
 }
-function loadTexture(loader, path, { color = false, repeat = [1, 1] } = {}) {
+function loadTexture(loader, path, { color = false, repeat = [1, 1], timeoutMs = 8000 } = {}) {
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (texture) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve(texture);
+    };
+    const timer = window.setTimeout(() => finish(null), timeoutMs);
     loader.load(
       path,
       (texture) => {
@@ -177,12 +186,38 @@ function loadTexture(loader, path, { color = false, repeat = [1, 1] } = {}) {
         texture.repeat.set(repeat[0], repeat[1]);
         texture.anisotropy = 16;
         if (color) texture.colorSpace = THREE.SRGBColorSpace;
-        resolve(texture);
+        finish(texture);
       },
       undefined,
-      () => resolve(null),
+      () => finish(null),
     );
   });
+}
+
+async function loadCityData(timeoutMs = 10000) {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(DATA_URL, { signal: controller.signal, cache: 'force-cache' });
+    if (!response.ok) throw new Error(`OpenStreetMap data load failed: ${response.status}`);
+    const data = await response.json();
+    try {
+      localStorage.setItem(CITY_DATA_CACHE_KEY, JSON.stringify(data));
+    } catch {
+      // Private browsing and strict storage policies can reject the cache.
+    }
+    return data;
+  } catch (error) {
+    try {
+      const cached = localStorage.getItem(CITY_DATA_CACHE_KEY);
+      if (cached) return JSON.parse(cached);
+    } catch {
+      // Fall through to the original network error.
+    }
+    throw error;
+  } finally {
+    window.clearTimeout(timer);
+  }
 }
 
 function surfaceMaterial(name, textures, options = {}) {
@@ -2950,10 +2985,10 @@ function createParkingSpots(roads, mapBlocks) {
   return spots;
 }
 
-export async function createRealCity(scene, renderer) {
+export async function createRealCity(scene, renderer, options = {}) {
   const loader = new THREE.TextureLoader();
   const base = `${import.meta.env.BASE_URL}assets/textures`;
-  const [asphaltDiff, asphaltNormal, asphaltRough, paverDiff, paverNormal, paverRough, stuccoNormal, stuccoRough, sandDiff, sandNormal, sandRough, grassDiff, grassNormal, grassRough, data] = await Promise.all([
+  const assets = [
     loadTexture(loader, `${base}/road/aerial_asphalt_01_diff_1k.jpg`, { color: true }),
     loadTexture(loader, `${base}/road/aerial_asphalt_01_nor_gl_1k.jpg`),
     loadTexture(loader, `${base}/road/aerial_asphalt_01_rough_1k.jpg`),
@@ -2968,11 +3003,18 @@ export async function createRealCity(scene, renderer) {
     loadTexture(loader, `${base}/aerial_grass_rock_diff_1k.webp`, { color: true, repeat: [3, 3] }),
     loadTexture(loader, `${base}/aerial_grass_rock_normal_1k.webp`, { repeat: [3, 3] }),
     loadTexture(loader, `${base}/aerial_grass_rock_rough_1k.webp`, { repeat: [3, 3] }),
-    fetch(DATA_URL).then((response) => {
-      if (!response.ok) throw new Error(`OpenStreetMap data load failed: ${response.status}`);
-      return response.json();
-    }),
-  ]);
+    loadCityData(),
+  ];
+  let completedAssets = 0;
+  const onProgress = options.onProgress;
+  assets.forEach((asset) => asset.then(
+    () => {
+      completedAssets += 1;
+      onProgress?.(completedAssets, assets.length);
+    },
+    () => {},
+  ));
+  const [asphaltDiff, asphaltNormal, asphaltRough, paverDiff, paverNormal, paverRough, stuccoNormal, stuccoRough, sandDiff, sandNormal, sandRough, grassDiff, grassNormal, grassRough, data] = await Promise.all(assets);
 
   const textures = {
     asphalt: { diffuse: asphaltDiff, normal: asphaltNormal, roughness: asphaltRough },

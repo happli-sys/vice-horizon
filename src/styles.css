@@ -913,7 +913,20 @@ button:focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; }
 .loading-logo { font: 900 68px/.8 var(--font-display); color: transparent; -webkit-text-stroke: 1px rgba(255,245,232,.7); letter-spacing: .02em; }
 .loading-bar { width: 160px; height: 2px; overflow: hidden; background: rgba(255,255,255,.12); }
 .loading-bar i { display: block; width: 55%; height: 100%; background: var(--pink); animation: load-slide 1s ease-in-out infinite alternate; }
-.loading > span { color: rgba(255,245,232,.38); font: 700 8px/1 var(--font-mono); letter-spacing: .18em; }
+.loading > span { color: rgba(255,245,232,.62); font: 700 9px/1 var(--font-mono); letter-spacing: .16em; }
+.loading > small { max-width: min(420px, calc(100vw - 48px)); color: rgba(255,245,232,.34); font: 600 10px/1.5 var(--font-ui); text-align: center; letter-spacing: .03em; }
+.loading.progress .loading-bar i { width: var(--load-progress, 8%); animation: none; transform: none; transition: width 320ms ease; }
+.loading-retry {
+  min-height: 42px;
+  padding: 0 18px;
+  border: 1px solid rgba(255,200,90,.45);
+  border-radius: 5px;
+  background: rgba(255,200,90,.12);
+  color: var(--paper);
+  font: 700 10px/1 var(--font-mono);
+  letter-spacing: .08em;
+}
+.loading-retry[hidden] { display: none; }
 @keyframes load-slide { from { transform: translateX(-45%); } to { transform: translateX(130%); } }
 
 .touch-ui { display: none; }
