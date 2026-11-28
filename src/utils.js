@@ -331,9 +331,16 @@ export function formatMoney(value) {
 }
 
 export function isMobileInput() {
-  const mobileAgent = /Android|iPhone|iPad|iPod|Mobile|HarmonyOS/i.test(navigator.userAgent);
+  const userAgent = navigator.userAgent ?? '';
+  const mobileAgent = /Android|iPhone|iPad|iPod|Mobile|HarmonyOS/i.test(userAgent);
+  const mobileClientHint = navigator.userAgentData?.mobile === true;
   const touchPoints = navigator.maxTouchPoints ?? 0;
-  return mobileAgent && touchPoints > 0;
+  const coarsePointer = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+  // iPadOS can request the desktop site while still reporting a Macintosh UA.
+  // Treat multi-touch Macs as tablets, and use pointer capability for Android
+  // tablets / foldables whose UA does not contain a mobile token.
+  const tabletDesktopMode = /Macintosh/i.test(userAgent) && touchPoints > 1;
+  return Boolean(mobileClientHint || (mobileAgent && touchPoints > 0) || (coarsePointer && touchPoints > 0) || tabletDesktopMode);
 }
 
 

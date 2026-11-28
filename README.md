@@ -60,6 +60,13 @@ npm run preview
 | `H` / `Esc` | 暂停 | 暂停 |
 | `M` | 静音 | 静音 |
 
+### 手机触控
+
+- 自动识别 iPhone、Android、iPadOS 桌面模式和横屏触控设备，无需手动切换模式。
+- 左侧轮盘控制移动 / 油门与转向，推到底自动进入冲刺；拖动画面旋转第三人称镜头。
+- 右侧 `E` 负责上车 / 下车，`JUMP` 在步行时跳跃、驾驶时作为手刹，`HIT / FIRE` 根据是否拔枪切换出拳或射击，`GUN` 拔枪 / 收枪。
+- 手机默认启用流畅画质，并显示横屏视野提示、触控安全区和操作震动反馈。
+
 ## 姿势 / 镜头工作室
 
 这是参考 [ComfyUI-Fisher-Pose-3D](https://github.com/han-kinn/ComfyUI-Fisher-Pose-3D) 后移植进游戏的第一块能力，而不是把 ComfyUI 插件整体搬进来：

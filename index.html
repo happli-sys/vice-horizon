@@ -2,7 +2,7 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <meta name="theme-color" content="#120d1f" />
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%230b0812'/%3E%3Cpath d='M13 15h12l7 23 8-23h11L38 51H24z' fill='%23ff4f87'/%3E%3C/svg%3E" />
     <meta name="description" content="VICE HORIZON — 一个纯前端 Three.js 开放世界城市原型" />
@@ -24,7 +24,7 @@
           <div class="top-actions">
             <button class="icon-button" id="sound-button" type="button" aria-label="切换声音">SOUND</button>
             <button class="icon-button" id="pose-button" type="button" aria-label="打开姿势与机位工作室">P 镜头</button>
-            <button class="icon-button" id="help-button" type="button" aria-label="打开帮助">H 帮助</button>
+            <button class="icon-button" id="help-button" type="button" aria-label="暂停游戏">H 帮助</button>
           </div>
         </header>
 
@@ -98,13 +98,21 @@
         <div class="damage-vignette" id="damage-vignette"></div>
         <div class="cinematic-bars" id="cinematic-bars"><i></i><i></i></div>
 
-        <div class="touch-ui" id="touch-ui">
-          <div class="touch-stick" id="touch-stick"><i id="touch-knob"></i></div>
-          <div class="touch-buttons">
-            <button id="touch-brake" type="button">BRAKE</button>
-            <button id="touch-fire" class="touch-fire" type="button">FIRE</button>
-            <button id="touch-action" type="button">E</button>
+        <div class="touch-ui" id="touch-ui" aria-label="触控操作">
+          <div class="touch-stick" id="touch-stick">
+            <i id="touch-knob"></i>
+            <span>MOVE</span>
           </div>
+          <div class="touch-buttons">
+            <button id="touch-weapon" class="touch-weapon" type="button" aria-label="拔枪或收枪">GUN</button>
+            <button id="touch-brake" type="button" aria-label="跳跃或手刹">JUMP</button>
+            <button id="touch-fire" class="touch-fire" type="button" aria-label="攻击或射击">HIT</button>
+            <button id="touch-action" type="button" aria-label="上车或下车">E</button>
+          </div>
+        </div>
+        <div class="orientation-hint" id="orientation-hint" role="status">
+          <span>↻</span>
+          <div><b>横屏视野更开阔</b><small>旋转手机即可继续游玩</small></div>
         </div>
 
         <div class="screen start-screen" id="start-screen">
@@ -115,7 +123,7 @@
             <h1><span>VICE</span><span>HORIZON</span></h1>
             <p class="start-sub">The city is loud. The streets are yours.</p>
             <button id="start-button" class="primary-button" type="button"><span>进入城市</span><i>→</i></button>
-            <div class="start-controls">
+            <div class="start-controls start-controls-desktop">
               <span><b>WASD</b> 移动 / 驾驶</span>
               <span><b>鼠标 / 右键拖动</b> 视角</span>
               <span><b>方向键</b> 上下左右环顾</span>
@@ -129,6 +137,11 @@
               <span><b>X</b> 切换电台</span>
               <span><b>P</b> 姿势 / 镜头工作室</span>
             </div>
+            <div class="start-controls start-controls-mobile">
+              <span><b>左侧轮盘</b> 移动，推到底自动冲刺</span>
+              <span><b>拖动画面</b> 环顾四周</span>
+              <span><b>右侧按键</b> 上车 / 跳跃 / 攻击</span>
+            </div>
           </div>
           <div class="start-footer"><span>OPENSTREETMAP · CC0 PBR · BLENDER STUDIO</span><span>18:42 · 28°C</span></div>
         </div>
@@ -141,9 +154,9 @@
             <button id="resume-button" class="primary-button" type="button"><span>继续探索</span><i>→</i></button>
             <div class="pause-options">
               <button class="ghost-button" id="quality-button" type="button">画质：电影级</button>
-              <button class="ghost-button" id="reset-button" type="button">回到出生点</button>
+              <button class="ghost-button" id="reset-button" type="button">重置进度并回到出生点</button>
             </div>
-            <div class="control-grid">
+            <div class="control-grid control-grid-desktop">
               <span><b>W A S D</b><em>移动 / 驾驶</em></span>
               <span><b>鼠标 / 右键拖动 / 方向键</b><em>自由环顾</em></span>
               <span><b>E</b><em>抢车 / 下车</em></span>
@@ -158,6 +171,14 @@
               <span><b>X</b><em>切换车载电台</em></span>
               <span><b>P</b><em>姿势 / 镜头工作室</em></span>
               <span><b>ESC</b><em>暂停</em></span>
+            </div>
+            <div class="control-grid control-grid-mobile">
+              <span><b>左侧轮盘</b><em>移动 / 推满冲刺</em></span>
+              <span><b>拖动画面</b><em>环顾四周</em></span>
+              <span><b>E</b><em>上车 / 下车</em></span>
+              <span><b>JUMP</b><em>跳跃 / 手刹</em></span>
+              <span><b>HIT / FIRE</b><em>出拳 / 射击</em></span>
+              <span><b>GUN</b><em>拔枪 / 收枪</em></span>
             </div>
             <p class="asset-credit">South Beach 街区数据 © OpenStreetMap contributors · ODbL 1.0<br>PBR 材质 © Poly Haven · CC0 · 人物基础网格 © Blender Studio · CC0</p>
           </div>

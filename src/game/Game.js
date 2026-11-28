@@ -225,6 +225,9 @@ export class Game {
     };
     this.isMobile = isMobileInput();
     this.touchMode = this.isMobile;
+    this.orientationHintDismissed = false;
+    this.stopTouchFire = null;
+    this.wakeLock = null;
     this.debugMode = new URLSearchParams(window.location.search).has('debug');
     this.perfFrames = 0;
     this.perfTime = 0;
@@ -285,7 +288,17 @@ export class Game {
     this.setupInput();
     this.setupTouchControls();
     this.resize();
-    window.addEventListener('resize', () => this.resize());
+    window.addEventListener('resize', () => {
+      this.resize();
+      this.refreshTouchMode();
+    });
+    window.addEventListener('orientationchange', () => {
+      window.setTimeout(() => {
+        this.resize();
+        this.refreshTouchMode();
+      }, 180);
+    });
+    window.matchMedia?.('(pointer: coarse)')?.addEventListener?.('change', () => this.refreshTouchMode());
     window.__VICE_HORIZON__ = this;
     this.clock.start();
     this.renderer.setAnimationLoop(this.boundFrame);
@@ -964,8 +977,8 @@ export class Game {
     if (rig?.weapon) rig.weapon.group.visible = this.weapon.equipped;
     this.ui['weapon-hud'].classList.toggle('visible', this.weapon.equipped && this.mode === 'foot');
     this.ui.reticle.classList.toggle('armed', this.weapon.equipped && this.mode === 'foot');
-    this.ui['touch-fire'].classList.toggle('visible', this.weapon.equipped && this.mode === 'foot' && this.isMobile);
     this.updateWeaponHud();
+    this.updateTouchHud();
     this.audio.tone(this.weapon.equipped ? 440 : 220, 0.06, 'triangle', 0.025);
   }
 
@@ -1041,6 +1054,7 @@ export class Game {
       data.health = clamp(data.health - 100 / limit, 0, 100);
       if (car === this.playerCar && this.elapsed - (data.lastImpactToastAt ?? -Infinity) > 0.55) {
         data.lastImpactToastAt = this.elapsed;
+        this.haptic(18);
         this.toast(`撞击 · 车况 ${Math.round(data.health)}% · ${Math.min(data.collisionHits, limit)}/${limit}`);
       }
     } else {
@@ -1365,7 +1379,7 @@ export class Game {
       'prompt-copy', 'toast-stack', 'subtitle', 'start-screen', 'start-button', 'pause-screen',
       'resume-button', 'quality-button', 'reset-button', 'help-button', 'sound-button', 'debug-stats',
       'damage-vignette', 'minimap', 'touch-action', 'touch-fire', 'touch-brake', 'touch-stick', 'touch-knob',
-      'cinematic-bars',
+      'touch-weapon', 'orientation-hint', 'cinematic-bars',
     ];
     ids.forEach((id) => {
       this.ui[id] = document.getElementById(id);
@@ -1388,6 +1402,8 @@ export class Game {
     document.getElementById('pose-button')?.addEventListener('click', () => this.togglePoseStudio());
     this.ui['sound-button'].addEventListener('click', () => this.toggleMute());
     this.updateQualityButton();
+    this.updateTouchHud();
+    this.updateActionLabels();
   }
 
   setupInput() {
@@ -1514,16 +1530,90 @@ export class Game {
   }
 
   setTouchMode(active) {
-    if (this.touchMode === active) return;
+    if (this.touchMode === active) {
+      this.updateTouchHud();
+      this.updateActionLabels();
+      this.updateOrientationHint();
+      return;
+    }
     this.touchMode = active;
     this.isMobile = active;
     document.getElementById('game-shell')?.classList.toggle('touch-active', active);
     if (active) {
-      this.ui['touch-fire'].classList.toggle('visible', this.weapon.equipped);
       this.ui['touch-knob'].style.transform = 'translate(-50%,-50%)';
-    } else {
-      this.ui['touch-fire'].classList.remove('visible');
     }
+    this.updateTouchHud();
+    this.updateActionLabels();
+    this.updateOrientationHint();
+  }
+
+  refreshTouchMode() {
+    if (isMobileInput()) this.setTouchMode(true);
+  }
+
+  updateActionLabels() {
+    if (!this.ui['help-button']) return;
+    this.ui['help-button'].textContent = this.touchMode ? '暂停' : 'H 帮助';
+    const poseButton = document.getElementById('pose-button');
+    if (poseButton) poseButton.textContent = this.touchMode ? '镜头' : 'P 镜头';
+    this.ui['sound-button'].textContent = this.audio.muted
+      ? (this.touchMode ? '静音' : 'MUTED')
+      : (this.touchMode ? '声音' : 'SOUND');
+  }
+
+  updateTouchHud() {
+    const action = this.ui['touch-action'];
+    const jumpBrake = this.ui['touch-brake'];
+    const fire = this.ui['touch-fire'];
+    const weapon = this.ui['touch-weapon'];
+    if (!action || !jumpBrake || !fire || !weapon) return;
+    const onFoot = this.mode === 'foot';
+    const busy = Boolean(this.carjackState);
+    action.textContent = busy
+      ? (this.carjackState.timer < this.carjackState.grabAt ? 'GRAB' : 'IN')
+      : onFoot ? 'E' : 'EXIT';
+    action.classList.toggle('busy', busy);
+    jumpBrake.textContent = onFoot ? 'JUMP' : 'BRAKE';
+    jumpBrake.hidden = busy;
+    fire.textContent = this.weapon.equipped ? 'FIRE' : 'HIT';
+    fire.classList.toggle('visible', this.touchMode && onFoot && !busy);
+    weapon.hidden = !(this.touchMode && onFoot && !busy);
+    weapon.classList.toggle('armed', this.weapon.equipped);
+    weapon.setAttribute('aria-pressed', String(this.weapon.equipped));
+  }
+
+  updateOrientationHint() {
+    const hint = this.ui['orientation-hint'];
+    if (!hint) return;
+    const portrait = window.innerHeight > window.innerWidth;
+    const visible = this.touchMode && this.started && !this.paused && !this.orientationHintDismissed && portrait;
+    hint.classList.toggle('visible', visible);
+  }
+
+  dismissOrientationHint() {
+    if (this.orientationHintDismissed) return;
+    this.orientationHintDismissed = true;
+    this.ui['orientation-hint']?.classList.remove('visible');
+  }
+
+  haptic(pattern = 10) {
+    if (!this.touchMode || typeof navigator.vibrate !== 'function') return;
+    navigator.vibrate(pattern);
+  }
+
+  async requestWakeLock() {
+    if (!this.touchMode || typeof navigator.wakeLock?.request !== 'function' || this.wakeLock) return;
+    try {
+      this.wakeLock = await navigator.wakeLock.request('screen');
+      this.wakeLock.addEventListener('release', () => { this.wakeLock = null; });
+    } catch {
+      // Wake lock is optional and may be denied in low-power mode.
+    }
+  }
+
+  releaseWakeLock() {
+    this.wakeLock?.release?.().catch?.(() => {});
+    this.wakeLock = null;
   }
 
   setupTouchControls() {
@@ -1536,19 +1626,24 @@ export class Game {
       this.touch.x = 0;
       this.touch.y = 0;
       this.touch.active = false;
+      stick.classList.remove('active');
       knob.style.transform = 'translate(-50%,-50%)';
     };
 
     stick.addEventListener('pointerdown', (event) => {
       if (!this.started || this.paused || this.studioMode) return;
+      event.preventDefault();
       this.setTouchMode(true);
+      this.dismissOrientationHint();
       stickPointer = event.pointerId;
       stick.setPointerCapture(event.pointerId);
       this.touch.active = true;
+      stick.classList.add('active');
       this.updateTouchStick(event, stick, knob);
     });
     stick.addEventListener('pointermove', (event) => {
       if (event.pointerId !== stickPointer || this.studioMode) return;
+      event.preventDefault();
       this.updateTouchStick(event, stick, knob);
     });
     stick.addEventListener('pointerup', resetStick);
@@ -1556,23 +1651,72 @@ export class Game {
 
     this.ui['touch-action'].addEventListener('pointerdown', (event) => {
       event.preventDefault();
-      if (this.started && !this.paused && !this.studioMode) this.interact();
+      if (!this.started || this.paused || this.studioMode) return;
+      this.interact();
+      this.haptic(8);
     });
-    this.ui['touch-fire'].addEventListener('pointerdown', (event) => {
+
+    const fire = this.ui['touch-fire'];
+    let firePointer = null;
+    let fireRepeat = null;
+    const stopFire = () => {
+      firePointer = null;
+      if (fireRepeat !== null) window.clearInterval(fireRepeat);
+      fireRepeat = null;
+    };
+    this.stopTouchFire = stopFire;
+    const attack = () => {
+      if (!this.started || this.paused || this.studioMode || this.mode !== 'foot' || this.carjackState) return;
+      if (this.weapon.equipped) this.fireWeapon();
+      else this.melee();
+    };
+    fire.addEventListener('pointerdown', (event) => {
       event.preventDefault();
-      if (this.started && !this.paused && !this.studioMode) this.fireWeapon();
+      if (!this.started || this.paused || this.studioMode) return;
+      firePointer = event.pointerId;
+      fire.setPointerCapture(event.pointerId);
+      attack();
+      this.haptic(9);
+      fireRepeat = window.setInterval(attack, this.weapon.equipped ? 215 : 480);
     });
+    fire.addEventListener('pointerup', stopFire);
+    fire.addEventListener('pointercancel', stopFire);
+    fire.addEventListener('pointerleave', (event) => {
+      if (event.pointerId === firePointer) stopFire();
+    });
+
+    this.ui['touch-weapon'].addEventListener('pointerdown', (event) => {
+      event.preventDefault();
+      if (!this.started || this.paused || this.studioMode || this.mode !== 'foot' || this.carjackState) return;
+      this.toggleWeapon();
+      this.haptic(8);
+      this.updateTouchHud();
+    });
+
     const brake = this.ui['touch-brake'];
+    let secondaryPointer = null;
     brake.addEventListener('pointerdown', (event) => {
       event.preventDefault();
-      if (this.studioMode) return;
-      this.touch.brake = true;
+      if (!this.started || this.paused || this.studioMode || this.carjackState) return;
+      if (this.mode === 'foot') {
+        this.jump();
+        this.haptic(8);
+        return;
+      }
+      secondaryPointer = event.pointerId;
+      this.touch.brake = this.mode === 'vehicle';
       brake.setPointerCapture(event.pointerId);
     });
-    const endBrake = () => { this.touch.brake = false; };
+    const endBrake = (event) => {
+      if (event && secondaryPointer !== null && event.pointerId !== secondaryPointer) return;
+      secondaryPointer = null;
+      this.touch.brake = false;
+    };
     brake.addEventListener('pointerup', endBrake);
     brake.addEventListener('pointercancel', endBrake);
-    brake.addEventListener('pointerleave', endBrake);
+    brake.addEventListener('pointerleave', (event) => {
+      if (event.pointerId === secondaryPointer) endBrake(event);
+    });
 
     this.renderer.domElement.addEventListener('pointerdown', (event) => {
       if (event.pointerType !== 'touch' || !this.started || this.paused || this.studioMode) return;
@@ -1629,7 +1773,13 @@ export class Game {
     if (!this.isMobile) {
       this.lockPointer();
     }
-    this.showSubtitle('<b>日落大道</b> · 抢下街边那辆车，接第一单海滨快递。', 6.5);
+    this.updateActionLabels();
+    this.updateTouchHud();
+    this.updateOrientationHint();
+    this.requestWakeLock();
+    this.showSubtitle(this.touchMode
+      ? '<b>触控驾驶</b> · 左侧轮盘移动，右侧按键互动；推满轮盘自动冲刺。'
+      : '<b>日落大道</b> · 抢下街边那辆车，接第一单海滨快递。', 6.5);
     this.toast('城市已解锁 · 第一单在等你');
   }
 
@@ -1654,6 +1804,7 @@ export class Game {
       this.touch.active = false;
       this.touch.brake = false;
       this.touch.lookId = null;
+      this.stopTouchFire?.();
       this.pointerLook.active = false;
       this.pointerLook.id = null;
       this.ui['touch-knob'].style.transform = 'translate(-50%,-50%)';
@@ -1681,8 +1832,10 @@ export class Game {
       this.touch.x = 0;
       this.touch.y = 0;
       this.touch.brake = false;
+      this.stopTouchFire?.();
       this.audio.updateVehicle(0, 0, false);
       this.audio.stopRadio();
+      this.releaseWakeLock();
       if (!this.isMobile && document.pointerLockElement) document.exitPointerLock();
     } else {
       this.lastRenderTime = 0;
@@ -1690,7 +1843,9 @@ export class Game {
       if (!this.isMobile) this.lockPointer();
       this.audio.enter();
       if (this.mode === 'vehicle') this.audio.startRadio();
+      this.requestWakeLock();
     }
+    this.updateOrientationHint();
   }
 
   lockPointer() {
@@ -1706,7 +1861,7 @@ export class Game {
   toggleMute() {
     this.audio.setMuted(!this.audio.muted);
     this.ui['sound-button'].classList.toggle('muted', this.audio.muted);
-    this.ui['sound-button'].textContent = this.audio.muted ? 'MUTED' : 'SOUND';
+    this.updateActionLabels();
   }
 
   toggleQuality() {
@@ -1919,6 +2074,7 @@ export class Game {
     const motorcycle = data.type === 'motorcycle';
     this.player.visible = motorcycle;
     this.mode = 'vehicle';
+    this.stopTouchFire?.();
     if (motorcycle) {
       this.player.rotation.order = 'YXZ';
       this.syncMotorcycleRider(car, 0);
@@ -1929,7 +2085,7 @@ export class Game {
     car.userData.vehicle.wheels.forEach((wheel) => { wheel.steer.visible = true; });
     this.ui['weapon-hud'].classList.remove('visible');
     this.ui.reticle.classList.remove('armed');
-    this.ui['touch-fire'].classList.remove('visible');
+    this.updateTouchHud();
     this.vehicleSpeed = Math.abs(data.speed) < 2 ? 0 : data.speed;
     this.cameraYaw = car.rotation.y;
     this.cameraTilt = 0.02;
@@ -2082,7 +2238,6 @@ export class Game {
       if (rig?.weapon) rig.weapon.group.visible = true;
       this.ui['weapon-hud'].classList.add('visible');
       this.ui.reticle.classList.add('armed');
-      this.ui['touch-fire'].classList.toggle('visible', this.isMobile);
     }
     this.footSpeed = 0;
     this.verticalVelocity = 0;
@@ -2090,6 +2245,7 @@ export class Game {
     this.ui['drive-hud'].classList.remove('visible');
     this.audio.stopRadio();
     this.audio.exit();
+    this.updateTouchHud();
     this.toast('已下车');
   }
 
@@ -2282,7 +2438,7 @@ export class Game {
       this.objectiveTarget = this.spawnCar ? this.spawnCar.position.clone() : null;
       this.ui['objective-eyebrow'].textContent = 'STREET HUSTLE';
       this.ui['objective-title'].textContent = '抢下街边的车';
-      this.ui['objective-copy'].textContent = '靠近车辆，按 E 夺取方向盘';
+      this.ui['objective-copy'].textContent = this.touchMode ? '靠近车辆，点按 E 夺取方向盘' : '靠近车辆，按 E 夺取方向盘';
       this.ui['objective-distance'].textContent = '目标就在前方';
     } else if (state === 'pickup' && active) {
       this.objectiveTarget = new THREE.Vector3(active.pickup.x, active.pickup.y, active.pickup.z);
@@ -3595,7 +3751,7 @@ export class Game {
     this.ui.prompt.classList.remove('busy');
     if (this.mode === 'vehicle') {
       this.ui['prompt-copy'].textContent = '下车';
-      this.ui.prompt.querySelector('kbd').textContent = 'E';
+      this.ui.prompt.querySelector('kbd').textContent = this.touchMode ? 'TAP' : 'E';
       this.ui.prompt.classList.add('visible');
       return;
     }
@@ -3603,7 +3759,7 @@ export class Game {
     this.nearVehicle = car;
     if (car) {
       this.ui['prompt-copy'].textContent = car.userData.vehicle.driver?.visible ? `拉下司机 · ${car.userData.vehicle.label}` : `夺取 ${car.userData.vehicle.label}`;
-      this.ui.prompt.querySelector('kbd').textContent = 'E';
+      this.ui.prompt.querySelector('kbd').textContent = this.touchMode ? 'TAP' : 'E';
       this.ui.prompt.classList.add('visible');
     } else {
       this.ui.prompt.classList.remove('visible');
@@ -3623,6 +3779,7 @@ export class Game {
 
   updateHud() {
     const position = this.mode === 'vehicle' && this.playerCar ? this.playerCar.position : this.player.position;
+    if (this.touchMode) this.updateTouchHud();
     const district = this.city.districtAt(position.x, position.z);
     const street = this.city.nearestStreet(position.x, position.z);
     this.ui['location-name'].textContent = district;
@@ -3892,6 +4049,12 @@ export class Game {
   }
 
   showSubtitle(message, duration = 3.5) {
+    // Mobile playfields are too short for a second wide text layer between the
+    // objective card and controls. Use the compact toast stack instead.
+    if (this.touchMode) {
+      this.toast(message);
+      return;
+    }
     this.ui.subtitle.innerHTML = message;
     this.ui.subtitle.classList.add('visible');
     clearTimeout(this.subtitleTimer);
@@ -3940,8 +4103,8 @@ export class Game {
     if (playerRig?.weapon) playerRig.weapon.group.visible = false;
     this.ui['weapon-hud'].classList.remove('visible', 'reloading');
     this.ui.reticle.classList.remove('armed');
-    this.ui['touch-fire'].classList.remove('visible');
     this.updateWeaponHud();
+    this.updateTouchHud();
     this.setWanted(0);
     this.bustedTimer = 0;
     this.cameraYaw = this.city.spawnYaw;
