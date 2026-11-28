@@ -493,6 +493,33 @@ export function createVehicleEffects(scene) {
   const trafficTailLightDummy = new THREE.Object3D();
   const tailLightColor = new THREE.Color();
 
+  // Emergency light spill is a single instanced additive mesh. It gives every
+  // police car a readable coloured pool on wet asphalt without adding real
+  // point lights (which are especially expensive on mobile GPUs).
+  const policePoolGeometry = new THREE.CircleGeometry(5.8, 24);
+  policePoolGeometry.rotateX(-Math.PI / 2);
+  const policePoolMaterial = new THREE.MeshBasicMaterial({
+    map: makeHeadlightTexture(),
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.22,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -5,
+    polygonOffsetUnits: -9,
+    side: THREE.DoubleSide,
+  });
+  const policeLightPools = new THREE.InstancedMesh(policePoolGeometry, policePoolMaterial, 16);
+  policeLightPools.name = 'PoliceEmergencyLightPools';
+  policeLightPools.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  policeLightPools.frustumCulled = false;
+  policeLightPools.renderOrder = 4;
+  policeLightPools.count = 0;
+  scene.add(policeLightPools);
+  const policePoolDummy = new THREE.Object3D();
+  const policePoolColor = new THREE.Color();
+
   const skidGeometry = new THREE.PlaneGeometry(1, 1);
   skidGeometry.rotateX(-Math.PI / 2);
   const skidMaterial = new THREE.MeshBasicMaterial({
@@ -627,6 +654,37 @@ export function createVehicleEffects(scene) {
     trafficHeadlights.count = count;
     trafficHeadlights.visible = count > 0;
     if (count > 0) trafficHeadlights.instanceMatrix.needsUpdate = true;
+  }
+
+  function updatePoliceLightPools(vehicles, cameraPosition) {
+    let count = 0;
+    const phase = performance.now() * 0.009;
+    for (const vehicle of vehicles) {
+      if (count >= policeLightPools.instanceMatrix.count || vehicle === playerVehicle || !vehicle.visible) continue;
+      const data = vehicle.userData.vehicle;
+      if (!data?.isPolice || data.destroyed) continue;
+      if (cameraPosition) {
+        const dx = vehicle.position.x - cameraPosition.x;
+        const dz = vehicle.position.z - cameraPosition.z;
+        if (dx * dx + dz * dz > 150 * 150) continue;
+      }
+      policePoolDummy.position.set(vehicle.position.x, vehicle.position.y + 0.061, vehicle.position.z);
+      policePoolDummy.rotation.set(0, vehicle.rotation.y, 0);
+      const pulse = 0.74 + Math.max(0, Math.sin(phase + count * 1.37)) * 0.38;
+      policePoolDummy.scale.set(pulse, 1, pulse * 1.42);
+      policePoolDummy.updateMatrix();
+      policeLightPools.setMatrixAt(count, policePoolDummy.matrix);
+      const red = Math.sin(phase + count * 1.37) > 0;
+      policePoolColor.setHex(red ? 0xff1947 : 0x1e66ff);
+      policeLightPools.setColorAt(count, policePoolColor);
+      count += 1;
+    }
+    policeLightPools.count = count;
+    policeLightPools.visible = count > 0;
+    if (count > 0) {
+      policeLightPools.instanceMatrix.needsUpdate = true;
+      if (policeLightPools.instanceColor) policeLightPools.instanceColor.needsUpdate = true;
+    }
   }
 
   function updateTrafficTailLights(vehicles, cameraPosition) {
@@ -882,6 +940,7 @@ export function createVehicleEffects(scene) {
     }
     if (vehicles) updateTrafficHeadlights(vehicles, cameraPosition);
     if (vehicles) updateTrafficTailLights(vehicles, cameraPosition);
+    if (vehicles) updatePoliceLightPools(vehicles, cameraPosition);
     if (scorchCount > 0) scorches.visible = true;
   }
 
@@ -912,6 +971,7 @@ export function createVehicleEffects(scene) {
     skidMarks.visible = false;
     trafficHeadlights.count = 0;
     trafficTailLights.count = 0;
+    policeLightPools.count = 0;
     headlightRig.visible = false;
     brakeLightRig.visible = false;
     brakeGlowMaterial.opacity = 0;

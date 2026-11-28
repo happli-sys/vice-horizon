@@ -69,6 +69,9 @@ try {
       version: window.__VH_VERSION__,
       quality: game.quality,
       bloom: game.bloomPass.enabled,
+      pipeline: Boolean(game.renderPipeline),
+      msaa: game.composer?.renderTarget1?.samples ?? 0,
+      cloudCover: game.environment.cloudCover,
       touch: game.touchMode,
       vehicles: game.vehicles.length,
       pedestrians: game.pedestrians.length,
@@ -84,6 +87,8 @@ try {
   assert(baseline.version, 'Build version is missing.');
   assert(baseline.quality === 'cinematic', `Desktop default quality was ${baseline.quality}.`);
   assert(baseline.bloom, 'Desktop cinematic quality did not enable Bloom.');
+  assert(baseline.pipeline && baseline.msaa >= 4, 'Desktop HDR/MSAA render pipeline is incomplete.');
+  assert(baseline.cloudCover >= 0.2, 'Atmospheric sky state is missing.');
   assert(baseline.vehicles >= 90, 'Vehicle baseline is incomplete.');
   assert(baseline.pedestrians >= 130, 'Pedestrian baseline is incomplete.');
   assert(baseline.crossings >= 10 && baseline.trafficSignals >= 20, 'Dynamic traffic system is incomplete.');
@@ -221,6 +226,10 @@ try {
       actionVisible: getComputedStyle(document.getElementById('touch-action')).display !== 'none',
       crouchVisible: getComputedStyle(document.getElementById('touch-crouch')).display !== 'none',
       canvas: [game.renderer.domElement.width, game.renderer.domElement.height],
+      mapCompact: document.getElementById('map-wrap').classList.contains('compact'),
+      mapWidth: document.getElementById('map-wrap').getBoundingClientRect().width,
+      mapToggleVisible: getComputedStyle(document.getElementById('map-toggle')).display !== 'none',
+      qualityStatus: document.getElementById('quality-status')?.textContent ?? '',
     };
   });
   assert(mobileState.quality === 'cinematic' && mobileState.bloom, 'Mobile did not default to cinematic quality.');
@@ -228,6 +237,15 @@ try {
   assert(mobileState.touchMode && mobileState.touchUi !== 'none', 'Mobile touch UI did not activate.');
   assert(mobileState.moveVisible && mobileState.actionVisible && mobileState.crouchVisible, 'Required mobile controls are hidden.');
   assert(mobileState.canvas[0] >= 1800, `Mobile canvas is unexpectedly small: ${mobileState.canvas.join('x')}`);
+  assert(mobileState.mapCompact && mobileState.mapWidth <= 96 && mobileState.mapToggleVisible, 'Mobile minimap did not start compact.');
+  assert(/MSAA/.test(mobileState.qualityStatus), 'Quality settings did not expose renderer details.');
+  await mobile.page.tap('#map-toggle');
+  await mobile.page.waitForTimeout(120);
+  const expandedMap = await mobile.page.evaluate(() => ({
+    compact: document.getElementById('map-wrap').classList.contains('compact'),
+    width: document.getElementById('map-wrap').getBoundingClientRect().width,
+  }));
+  assert(!expandedMap.compact && expandedMap.width > 100, 'Mobile minimap did not expand on demand.');
   await mobile.page.tap('#touch-crouch');
   await mobile.page.waitForTimeout(80);
   const coverState = await mobile.page.evaluate(() => {
@@ -249,7 +267,30 @@ try {
   assert(mobile.errors.length === 0, `Mobile console errors: ${mobile.errors.join(' | ')}`);
   await mobile.context.close();
 
-  console.log(JSON.stringify({ ok: true, baseline, restored, raceStart, raceFinish, environment, environmentSettled, mobileState, coverState }, null, 2));
+  const offline = await openGame(browser, {
+    context: {
+      viewport: { width: 844, height: 390 },
+      screen: { width: 844, height: 390 },
+      isMobile: true,
+      hasTouch: true,
+      deviceScaleFactor: 2,
+      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
+    },
+  });
+  await offline.page.tap('#start-button');
+  await offline.page.waitForTimeout(2200);
+  await offline.page.evaluate(async () => {
+    if ('serviceWorker' in navigator) await navigator.serviceWorker.ready;
+  });
+  await offline.context.setOffline(true);
+  await offline.page.reload({ waitUntil: 'domcontentloaded', timeout: 45000 });
+  await offline.page.waitForSelector('#loading.gone', { timeout: 45000 });
+  const offlineReady = await offline.page.evaluate(() => Boolean(window.__VICE_HORIZON__));
+  assert(offlineReady, 'Offline relaunch did not reach the game.');
+  assert(offline.errors.length === 0, `Offline console errors: ${offline.errors.join(' | ')}`);
+  await offline.context.close();
+
+  console.log(JSON.stringify({ ok: true, baseline, restored, raceStart, raceFinish, environment, environmentSettled, mobileState, coverState, offlineReady }, null, 2));
 } finally {
   await browser?.close().catch(() => {});
   preview.kill('SIGTERM');

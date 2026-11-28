@@ -1,10 +1,6 @@
 import * as THREE from 'three';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
-import { CinematicGradeShader } from '../render/CinematicGrade.js';
+import { RenderPipeline } from '../render/RenderPipeline.js';
 import { createRealCity } from '../world/realCity.js';
 import { PoseStudio } from './PoseStudio.js';
 import { createVehicle, updateVehicleVisual, setVehicleDoorOpen, upgradeHeroVehicle, vehicleTypeForArea, VEHICLE_CONFIGS } from '../world/vehicles.js';
@@ -16,6 +12,7 @@ import { AudioEngine } from '../ui/audio.js';
 import { SaveStore, SAVE_SCHEMA_VERSION } from './persistence/SaveStore.js';
 import { CareerSystem } from './systems/CareerSystem.js';
 import { EnvironmentSystem } from './systems/EnvironmentSystem.js';
+import { QualityManager, QUALITY_PRESETS, QUALITY_STORAGE_KEY } from './quality/QualityManager.js';
 import {
   clamp,
   damp,
@@ -41,32 +38,7 @@ import {
 const CAR_COLORS = [0xa91f38, 0x1f5d78, 0xd8d3ca, 0x26364d, 0x8f3b2f, 0x3e6757, 0xb72e47, 0x202127, 0xc99538];
 const PLAYER_WALK_SPEED = 2.55;
 const PLAYER_RUN_SPEED = 9.6;
-const QUALITY_STORAGE_KEY = 'vice-horizon-quality-v1';
 const HAPTICS_STORAGE_KEY = 'vice-horizon-haptics-v1';
-const QUALITY_ORDER = ['cinematic', 'balanced', 'performance'];
-const QUALITY_PRESETS = {
-  cinematic: {
-    label: '电影级',
-    mobileDpr: 2.25,
-    desktopDpr: 1.8,
-    bloom: true,
-    minScale: 0.88,
-  },
-  balanced: {
-    label: '均衡',
-    mobileDpr: 1.65,
-    desktopDpr: 1.5,
-    bloom: true,
-    minScale: 0.82,
-  },
-  performance: {
-    label: '流畅优先',
-    mobileDpr: 1.15,
-    desktopDpr: 1.25,
-    bloom: false,
-    minScale: 0.76,
-  },
-};
 const PLAYER_CHARACTER_OPTIONS = {
   isPlayer: true,
   seed: 0.33,
@@ -323,11 +295,13 @@ export class Game {
     this.postDisabled = params.has('nopost');
     this.diagMode = params.has('diag');
     this.debugMode ||= params.has('debug');
-    const storedQuality = this.readSetting(QUALITY_STORAGE_KEY);
-    const requestedQuality = params.get('quality');
-    this.quality = this.postDisabled
-      ? 'performance'
-      : (QUALITY_PRESETS[requestedQuality] ? requestedQuality : (QUALITY_PRESETS[storedQuality] ? storedQuality : 'cinematic'));
+    this.qualityManager = new QualityManager({
+      isMobile: this.isMobile,
+      postDisabled: this.postDisabled,
+      requestedQuality: params.get('quality'),
+      storedQuality: this.readSetting(QUALITY_STORAGE_KEY),
+    });
+    this.quality = this.qualityManager.quality;
     this.qualityWarmupUntil = 0;
     this.hapticsEnabled = this.readSetting(HAPTICS_STORAGE_KEY) !== 'off';
     this.mapAccumulator = 0;
@@ -1231,10 +1205,9 @@ export class Game {
       powerPreference: 'high-performance',
       alpha: false,
     });
-    const preset = QUALITY_PRESETS[this.quality] ?? QUALITY_PRESETS.cinematic;
     const pixelCap = new URLSearchParams(window.location.search).has('lowres')
       ? 1.45
-      : (this.isMobile ? preset.mobileDpr : preset.desktopDpr);
+      : this.qualityManager.dprCap;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, pixelCap));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -1312,27 +1285,20 @@ export class Game {
   }
 
   setupPostProcessing() {
-    this.composer = new EffectComposer(this.renderer);
-    this.renderPass = new RenderPass(this.scene, this.camera);
-    this.bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(window.innerWidth, window.innerHeight),
-      this.isMobile ? 0.32 : 0.42,
-      this.isMobile ? 0.56 : 0.68,
-      this.isMobile ? 0.95 : 0.92,
-    );
-    this.cinematicGradePass = new ShaderPass(CinematicGradeShader);
-    this.cinematicGradePass.uniforms.resolution.value = new THREE.Vector2(window.innerWidth, window.innerHeight);
-    this.cinematicGradePass.uniforms.saturation.value = this.isMobile ? 1.12 : 1.075;
-    this.cinematicGradePass.uniforms.contrast.value = this.isMobile ? 1.105 : 1.065;
-    this.cinematicGradePass.uniforms.grain.value = this.isMobile ? 0.007 : 0.012;
-    // The final pass performs ACES and sRGB itself, so no second fullscreen
-    // OutputPass is needed. toneMapped=false prevents Three from injecting a
-    // second automatic tone-mapping stage into the ShaderMaterial.
-    this.cinematicGradePass.material.toneMapped = false;
-    this.cinematicGradePass.material.defines = { SRGB_TRANSFER: '' };
-    this.composer.addPass(this.renderPass);
-    this.composer.addPass(this.bloomPass);
-    this.composer.addPass(this.cinematicGradePass);
+    this.renderPipeline = new RenderPipeline({
+      renderer: this.renderer,
+      scene: this.scene,
+      camera: this.camera,
+      isMobile: this.isMobile,
+      postDisabled: this.postDisabled,
+      qualityManager: this.qualityManager,
+    });
+    // Keep the old public fields as aliases for diagnostics and the existing
+    // regression harness while ownership lives in RenderPipeline.
+    this.composer = this.renderPipeline.composer;
+    this.renderPass = this.renderPipeline.renderPass;
+    this.bloomPass = this.renderPipeline.bloomPass;
+    this.cinematicGradePass = this.renderPipeline.cinematicGradePass;
   }
 
   async createWorld(onAssetProgress = null, characterPromise = Promise.resolve()) {
@@ -2396,17 +2362,18 @@ export class Game {
       'prompt-copy', 'toast-stack', 'subtitle', 'start-screen', 'start-button', 'pause-screen',
       'resume-button', 'quality-button', 'reset-button', 'help-button', 'sound-button', 'debug-stats',
       'damage-vignette', 'damage-direction', 'minimap', 'touch-action', 'touch-fire', 'touch-brake', 'touch-stick', 'touch-knob',
-      'touch-weapon', 'touch-crouch', 'cover-state', 'orientation-hint', 'cinematic-bars', 'runtime-diag', 'haptic-button',
+      'touch-weapon', 'touch-crouch', 'cover-state', 'orientation-hint', 'cinematic-bars', 'runtime-diag', 'haptic-button', 'map-toggle',
       'career-level', 'start-save-meta', 'new-game-button', 'save-button', 'career-rank', 'career-xp',
       'career-xp-fill', 'career-ledger', 'service-medical', 'service-armor', 'service-ammo', 'service-repair',
       'upgrade-engine', 'upgrade-tires', 'upgrade-brakes', 'race-hud', 'race-status', 'race-time', 'race-checkpoint',
-      'race-place', 'race-button', 'time-button', 'weather-button', 'weapon-button',
+      'race-place', 'race-button', 'time-button', 'weather-button', 'weapon-button', 'quality-status',
     ];
     ids.forEach((id) => {
       this.ui[id] = document.getElementById(id);
     });
     if (this.ui['debug-stats']) this.ui['debug-stats'].hidden = !this.debugMode;
     document.getElementById('game-shell')?.classList.toggle('touch-active', this.touchMode);
+    if (this.touchMode) document.getElementById('map-wrap')?.classList.add('compact');
     this.ui.stars.innerHTML = '<i></i><i></i><i></i><i></i><i></i>';
     this.starElements = [...this.ui.stars.querySelectorAll('i')];
     this.minimap = this.ui.minimap.getContext('2d');
@@ -2416,6 +2383,7 @@ export class Game {
     this.ui['new-game-button'].addEventListener('click', () => this.handleNewGameRequest());
     this.ui['resume-button'].addEventListener('click', () => this.setPaused(false));
     this.ui['quality-button'].addEventListener('click', () => this.toggleQuality());
+    this.ui['map-toggle'].addEventListener('click', () => this.toggleMapSize());
     this.ui['time-button'].addEventListener('click', () => this.environment.cycleTimePreset());
     this.ui['weather-button'].addEventListener('click', () => this.environment.cycleWeather());
     this.ui['weapon-button'].addEventListener('click', () => this.cycleWeapon());
@@ -2591,6 +2559,15 @@ export class Game {
     this.touchMode = active;
     this.isMobile = active;
     document.getElementById('game-shell')?.classList.toggle('touch-active', active);
+    const mapWrap = document.getElementById('map-wrap');
+    const mapToggle = this.ui?.['map-toggle'];
+    if (active && mapWrap && !mapWrap.classList.contains('map-user-expanded')) {
+      mapWrap.classList.add('compact');
+      if (mapToggle) {
+        mapToggle.textContent = 'MAP';
+        mapToggle.setAttribute('aria-label', '展开小地图');
+      }
+    }
     if (active) {
       this.ui['touch-knob'].style.transform = 'translate(-50%,-50%)';
       this.enterTouchImmersive();
@@ -3037,53 +3014,58 @@ export class Game {
     this.updateActionLabels();
   }
 
+  toggleMapSize() {
+    const wrap = document.getElementById('map-wrap');
+    const button = this.ui['map-toggle'];
+    if (!wrap) return;
+    const compact = wrap.classList.toggle('compact');
+    wrap.classList.toggle('map-user-expanded', !compact);
+    if (button) {
+      button.textContent = compact ? 'MAP' : 'HIDE';
+      button.setAttribute('aria-label', compact ? '展开小地图' : '收起小地图');
+    }
+  }
+
   toggleQuality() {
     if (this.postDisabled) {
       this.toast('当前使用性能调试参数，后期处理已停用');
       return;
     }
-    const currentIndex = Math.max(0, QUALITY_ORDER.indexOf(this.quality));
-    this.quality = QUALITY_ORDER[(currentIndex + 1) % QUALITY_ORDER.length];
+    this.quality = this.qualityManager.cycle();
     this.writeSetting(QUALITY_STORAGE_KEY, this.quality);
     this.renderScale = 1;
     this.frameCostMs = 16.67;
     this.qualityWarmupUntil = performance.now() + 2500;
     this.updateQualityButton();
     this.resize();
-    const preset = QUALITY_PRESETS[this.quality];
-    this.toast(`画质：${preset.label} · <b>${preset.bloom ? 'Bloom 开启' : 'Bloom 关闭'}</b>`);
+    const preset = this.qualityManager.preset;
+    this.toast(`画质：${preset.label} · <b>${preset.bloom ? 'Bloom + 湿地反射' : '高帧率模式'}</b>`);
   }
 
   updateQualityButton() {
-    const preset = QUALITY_PRESETS[this.quality] ?? QUALITY_PRESETS.cinematic;
+    const preset = this.qualityManager.preset;
     this.ui['quality-button'].textContent = `画质：${preset.label}`;
-    this.ui['quality-button'].title = '依次切换 电影级 / 均衡 / 流畅优先；默认电影级';
+    this.ui['quality-button'].title = '依次切换 电影级 / 均衡 / 流畅优先；手机默认电影级，动态分辨率不会替换低清资产';
+    if (this.ui['quality-status']) {
+      const dpr = this.basePixelRatio || this.qualityManager.dprCap;
+      const msaa = this.renderer?.capabilities?.isWebGL2 ? (this.isMobile ? 'MSAA 2x' : 'MSAA 4x') : 'WebGL AA';
+      this.ui['quality-status'].textContent = `${dpr.toFixed(2)}× DPR · ${msaa} · ${preset.bloom ? 'Bloom' : '无 Bloom'} · 湿地反射`;
+    }
   }
 
   resize() {
     const width = window.innerWidth;
     const height = window.innerHeight;
-    const preset = QUALITY_PRESETS[this.quality] ?? QUALITY_PRESETS.cinematic;
     const pixelCap = new URLSearchParams(window.location.search).has('lowres')
       ? 1.45
-      : (this.isMobile ? preset.mobileDpr : preset.desktopDpr);
+      : this.qualityManager.dprCap;
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
-    this.basePixelRatio = Math.min(
-      window.devicePixelRatio || 1,
-      pixelCap,
-    );
+    this.basePixelRatio = Math.min(window.devicePixelRatio || 1, pixelCap);
     const ratio = this.basePixelRatio * this.renderScale;
     this.canvasPixelRatio = ratio;
-    this.renderer.setPixelRatio(ratio);
-    this.renderer.setSize(width, height);
-    this.composer.setPixelRatio(ratio);
-    this.composer.setSize(width, height);
-    this.bloomPass.enabled = !this.postDisabled && preset.bloom;
-    this.cinematicGradePass.enabled = !this.postDisabled;
-    if (this.cinematicGradePass.uniforms.resolution) {
-      this.cinematicGradePass.uniforms.resolution.value.set(width * ratio, height * ratio);
-    }
+    this.renderPipeline.resize(width, height, ratio);
+    this.updateQualityButton();
   }
 
   updateAdaptiveResolution(frameMs) {
@@ -3103,8 +3085,7 @@ export class Game {
     this.adaptiveFrameCount = 0;
     const now = performance.now();
     if (now - this.lastResolutionAdjustAt < 2600) return;
-    const preset = QUALITY_PRESETS[this.quality] ?? QUALITY_PRESETS.cinematic;
-    const minScale = preset.minScale;
+    const minScale = this.qualityManager.minScale;
     let nextScale = this.renderScale;
     if (this.frameCostMs > 22.5 && this.renderScale > minScale) {
       nextScale = Math.max(minScale, this.renderScale - 0.04);
@@ -5977,30 +5958,32 @@ export class Game {
     const focusPosition = this.mode === 'vehicle' && this.playerCar ? this.playerCar.position : this.player.position;
     this.city.update(this.elapsed, focusPosition);
     this.environment?.update(dt);
+    // Wet surfaces gather more image-based light at night; cars and storefront
+    // glass benefit from the same HDR environment without adding real lights.
+    this.scene.environmentIntensity = 0.78 + (this.environment?.rainBlend ?? 0) * 0.26 + (this.environment?.nightBlend ?? 0) * 0.05;
     updateBlobShadows(this.camera);
     this.scene.userData.cameraPosition = this.camera.position;
     let sunVisibility = 0;
-    if (this.city?.sunDirection && this.cinematicGradePass) {
+    const sunScreen = this.temp.v2.set(0.5, 0.5);
+    if (this.city?.sunDirection) {
       this.camera.getWorldDirection(this.temp.v3);
       sunVisibility = clamp(this.temp.v3.dot(this.city.sunDirection) * 1.85 - 0.42, 0, 1);
       const sunProjected = this.temp.v1.copy(this.camera.position).addScaledVector(this.city.sunDirection, 1000).project(this.camera);
-      if (sunProjected.z < 1.0) {
-        this.cinematicGradePass.uniforms.sunScreen.value = new THREE.Vector2(sunProjected.x * 0.5 + 0.5, sunProjected.y * 0.5 + 0.5);
-        this.cinematicGradePass.uniforms.sunVisible.value = sunVisibility;
-      } else {
-        this.cinematicGradePass.uniforms.sunVisible.value = 0;
-      }
+      if (sunProjected.z < 1.0) sunScreen.set(sunProjected.x * 0.5 + 0.5, sunProjected.y * 0.5 + 0.5);
+      else sunVisibility = 0;
     }
     const environmentExposure = this.environment?.targetExposure ?? 1.05;
     this.renderer.toneMappingExposure = damp(this.renderer.toneMappingExposure, environmentExposure - sunVisibility * 0.045 + this.damageFlash * 0.3, 3, dt);
-    if (this.cinematicGradePass) {
-      this.cinematicGradePass.uniforms.time.value = this.elapsed;
-      this.cinematicGradePass.uniforms.intensity.value = 1 - Math.min(0.45, this.damageFlash * 0.3);
-      this.cinematicGradePass.uniforms.toneMappingExposure.value = this.renderer.toneMappingExposure;
-    }
     this.renderer.info.reset();
-    if (this.cinematicGradePass.enabled) this.composer.render();
-    else this.renderer.render(this.scene, this.camera);
+    this.renderPipeline.render({
+      elapsed: this.elapsed,
+      exposure: this.renderer.toneMappingExposure,
+      sunScreen,
+      sunVisible: sunVisibility,
+      damageFlash: this.damageFlash,
+      rainBlend: this.environment?.rainBlend ?? 0,
+      nightMix: this.environment?.nightBlend ?? 0,
+    });
     this.updateAdaptiveResolution(frameMs);
     const renderMs = performance.now() - updateEnd;
     this.updateRuntimeDiagnostics(dt, updateEnd - updateStart, renderMs);

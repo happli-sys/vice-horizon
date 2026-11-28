@@ -307,3 +307,23 @@ export function carPaint(color) {
     ior: 1.5,
   }));
 }
+
+
+/**
+ * Wetness is a shared material-state change rather than per-vehicle geometry.
+ * All cars of a given paint colour already share one cached material, so this
+ * updates the whole traffic stream without extra draw calls or CPU traversal.
+ */
+export function updateVehicleWetness(wetness) {
+  const amount = THREE.MathUtils.clamp(wetness, 0, 1);
+  for (const [key, material] of cache) {
+    if (key.startsWith('carPaint:')) {
+      material.roughness = 0.27 - amount * 0.11;
+      material.clearcoatRoughness = 0.1 - amount * 0.055;
+      material.envMapIntensity = 1.08 + amount * 0.52;
+    } else if (key === 'glass') {
+      material.roughness = 0.06 + amount * 0.035;
+      material.envMapIntensity = 0.9 + amount * 0.5;
+    }
+  }
+}

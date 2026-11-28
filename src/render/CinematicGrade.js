@@ -18,6 +18,8 @@ export const CinematicGradeShader = {
     sunScreen: { value: [0.5, 0.5] },
     sunVisible: { value: 0 },
     flare: { value: 0.52 },
+    wetness: { value: 0 },
+    nightMix: { value: 0 },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -40,6 +42,8 @@ export const CinematicGradeShader = {
     uniform vec2 sunScreen;
     uniform float sunVisible;
     uniform float flare;
+    uniform float wetness;
+    uniform float nightMix;
     varying vec2 vUv;
 
     float hash21(vec2 p) {
@@ -63,13 +67,18 @@ export const CinematicGradeShader = {
       }
 
       float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
-      vec3 coolShadow = color * vec3(0.86, 0.97, 1.15);
-      vec3 warmHighlight = color * vec3(1.055, 1.018, 0.95);
+      vec3 coolShadow = color * vec3(0.84, 0.97, 1.17);
+      vec3 warmHighlight = color * vec3(1.06, 1.018, 0.94);
       color = mix(coolShadow, warmHighlight, smoothstep(0.025, 0.76, luma));
 
+      // Rain and night push the grade toward a cooler, denser coastal look while
+      // retaining warm sodium and neon highlights. Keep the change restrained so
+      // pedestrians, police lights and traffic stay readable.
+      color *= mix(vec3(1.0), vec3(0.93, 0.99, 1.075), clamp(wetness * 0.48 + nightMix * 0.18, 0.0, 0.58));
+
       // Gentle filmic separation without crushing blacks or clipping neon.
-      color = mix(vec3(luma), color, saturation);
-      color = (color - 0.5) * contrast + 0.5;
+      color = mix(vec3(luma), color, saturation * (1.0 + wetness * 0.025));
+      color = (color - 0.5) * (contrast + wetness * 0.025) + 0.5;
       color = max(color, vec3(0.0));
 
       float vig = smoothstep(0.92, 0.26, length(centered * vec2(1.12, 0.92)));

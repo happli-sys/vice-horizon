@@ -6,9 +6,9 @@
 
 在线试玩：<https://happli-sys.github.io/vice-horizon/>
 
-当前开发版本：**v2.0.0-alpha.2 动态城市版**。已完成版本化存档、生涯与车库、街头竞速，以及昼夜循环、天气、动态红绿灯、行人过街、分级通缉、警察路障/射击和手枪/SMG 切换。
+当前开发版本：**v3.0.0-alpha.1 画质革新版（NEON COAST）**。在 v2 的动态城市、生涯、竞速与通缉基础上，新增独立 HDR/MSAA 后期管线、动态天空与月亮/星空/暴雨云层、湿地材质联动、雨夜霓虹反射、警灯地面光池、8 栋重点酒店立面与临街橱窗，以及手机小地图收纳和画质状态面板。
 
-v2.0 阶段清单见 [`docs/V2_ROADMAP.md`](docs/V2_ROADMAP.md)。
+v2.0 阶段清单见 [`docs/V2_ROADMAP.md`](docs/V2_ROADMAP.md)，v3.0 需求与验收基线见 [`docs/V3_GRAPHICS_UPGRADE.md`](docs/V3_GRAPHICS_UPGRADE.md)。
 
 ## 运行
 
@@ -99,8 +99,9 @@ npm run test:smoke
 - 自动识别 iPhone、Android、iPadOS 桌面模式和横屏触控设备，无需手动切换模式。
 - 左侧轮盘控制移动 / 油门与转向，推到底自动进入冲刺；拖动画面旋转第三人称镜头。
 - 右侧 `E` 负责上车 / 下车，`JUMP` 在步行时跳跃、驾驶时作为手刹，`HIT / FIRE` 根据是否拔枪切换出拳或射击，`GUN` 拔枪 / 收枪。
-- 手机首次进入默认启用电影级画质、Bloom 与最高 2.25× 超采样；暂停菜单可依次切换电影级 / 均衡 / 流畅优先，并记住选择。
-- 进入游戏前 10 秒保持完整渲染分辨率；只有持续掉帧后才逐步降低 3D 渲染倍率，最低 0.88×，不会自动关闭 Bloom 或替换低模人物。
+- 手机首次进入默认启用电影级画质、Bloom、MSAA 2× 与最高 2.25× 超采样；暂停菜单可依次切换电影级 / 均衡 / 流畅优先，并显示当前 DPR 和后期状态。
+- 进入游戏前 10 秒保持完整渲染分辨率；只有持续掉帧后才逐步降低 3D 渲染倍率，电影级手机最低 0.70×，不会自动关闭 Bloom、切换低清贴图或替换低模人物。
+- 横屏手机小地图默认收纳为 88px，点按 `MAP` 展开，点按 `HIDE` 收起，避免长期遮挡道路中心。
 - 支持多点同时推轮盘、转镜头和按动作键；切到后台、窗口失焦或暂停时自动释放所有触控状态。支持安全区、横屏提示、全屏/方向锁定尝试和可选震动反馈。
 - 暂停菜单可在手机上切换时间、天气和手枪/SMG，不依赖 `T / Y / 2` 键盘快捷键。
 
@@ -108,7 +109,7 @@ npm run test:smoke
 
 - 启动时 HDR 和人物模型有 7–8 秒超时；加载失败会自动使用程序化天空或低模人物，不会卡死在加载页。
 - 加载页显示构建版本；30 秒超时会给出明确失败原因和重试按钮，核心脚本下载失败还有独立兜底。
-- 城市数据会写入浏览器缓存；Service Worker v6 会优先打开上次缓存的页面壳，并在后台更新，第二次启动和弱网重开明显更快。
+- 城市数据会写入浏览器缓存；Service Worker v7 会优先打开上次缓存的页面壳，并在后台更新，第二次启动和弱网重开明显更快。
 - 若手机在国内直接打开 `github.io` 长时间无响应，通常是 GitHub Pages 网络不稳定。代码仓库仍保留在 GitHub，建议额外部署到 Cloudflare Pages、腾讯 EdgeOne Pages 或国内对象存储/CDN，并绑定可访问的域名。
 
 ### Cloudflare Pages 镜像
@@ -208,14 +209,16 @@ Cloudflare 的 `pages.dev` 在国内也可能不稳定。若需要长期稳定�
 - 步行动态相机改为轻微肩后构图，FOV 61、可视天空更多，主角不再死居中挡住街道。
 - 主角与 NPC 重建了开放式外套壳层，修正上臂误判为裸肤导致的“无袖紧身衣”效果；主角增加墨镜、金属项链、更收束的发型轮廓和短侧发。
 
-当前测试基准：出生街景步行约 **400–430 draw calls / 1.35–1.76M triangles / 60 FPS / 16.7ms**；驾驶约 **250–400 draw calls / 0.8–1.5M triangles / 60 FPS / 16.7ms**，画面负载高时短暂落到 55–59 FPS 后恢复。爆炸峰值只增加约 4–6 个 draw calls。数据可在 `?debug=1` 面板中查看。
+当前测试基准（1440×900、电影级）：白天出生街景约 **890 draw calls / 3.35M triangles / 60 FPS / 16.7ms**；雨夜 3 星追捕约 **868 draw calls / 3.50M triangles / 60 FPS / 16.7ms**。手机 844×390、2.25× DPR 的浏览器设备模拟约 **58 FPS**，真实手机仍需继续做机型回归。v3 新增 8 栋重点建筑橱窗与雨棚后，相较 v2 基线只增加约 18 个 draw calls 和 1.7 万三角面。爆炸峰值只增加约 4–6 个 draw calls。数据可在 `?debug=1` 面板中查看。
 
 ## 关键文件
 
 - `src/world/realCity.js`：OSM 城市、道路、建筑、街区设施和批次合并
 - `src/world/characters.js`：精细人物 GLB 加载、骨骼动画和距离裁剪
 - `src/game/PoseStudio.js`：姿势预设、手脚双骨 IK、环绕机位和 PNG 截图
+- `src/render/RenderPipeline.js`：HDR/MSAA 后期目标、Bloom、调色和雨夜/夜间氛围参数
 - `src/render/CinematicGrade.js`：单 Pass 电影级调色、太阳光晕、暗角、颗粒与色散
+- `src/game/quality/QualityManager.js`：电影级 / 均衡 / 流畅优先、DPR、MSAA、湿地反射和动态分辨率预算
 - `src/game/Game.js`：驾驶、碰撞、交通、警察、相机、HUD 和性能预算
 - `src/game/persistence/SaveStore.js`：版本化 IndexedDB/localStorage 双存储、迁移与存档摘要
 - `src/game/systems/CareerSystem.js`：等级、经验、合同/竞速统计、改装等级与车辆性能加成

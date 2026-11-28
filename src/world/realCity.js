@@ -24,6 +24,9 @@ function makeSky(scene) {
       sunColor: { value: new THREE.Color(0xffe4ad) },
       cloudColor: { value: new THREE.Color(0xe8a08d) },
       sunDirection: { value: SUN_DIRECTION.clone() },
+      cloudCover: { value: 0.24 },
+      rainAmount: { value: 0 },
+      nightAmount: { value: 0 },
     },
     vertexShader: `
       varying vec3 vWorld;
@@ -41,12 +44,20 @@ function makeSky(scene) {
       uniform vec3 sunColor;
       uniform vec3 cloudColor;
       uniform vec3 sunDirection;
+      uniform float cloudCover;
+      uniform float rainAmount;
+      uniform float nightAmount;
       varying vec3 vWorld;
 
       float hash21(vec2 p) {
         p = fract(p * vec2(123.34, 456.21));
         p += dot(p, p + 45.32);
         return fract(p.x * p.y);
+      }
+      float hash31(vec3 p) {
+        p = fract(p * vec3(123.34, 456.21, 71.17));
+        p += dot(p, p + 45.32);
+        return fract(p.x * p.y * p.z);
       }
       float noise21(vec2 p) {
         vec2 i = floor(p);
@@ -70,29 +81,50 @@ function makeSky(scene) {
       void main() {
         vec3 dir = normalize(vWorld);
         float h = clamp(dir.y * 0.72 + 0.28, 0.0, 1.0);
-        vec3 color = mix(horizonColor, midColor, smoothstep(0.20, 0.53, h));
-        color = mix(color, topColor, smoothstep(0.53, 1.0, h));
+        vec3 color = mix(horizonColor, midColor, smoothstep(0.18, 0.52, h));
+        color = mix(color, topColor, smoothstep(0.52, 1.0, h));
 
+        // The low sun remains the dominant horizon source. At night the same
+        // direction becomes a cool moon glow instead of a second baked sprite.
         float sunDot = max(dot(dir, sunDirection), 0.0);
-        float sunDisk = pow(sunDot, 1500.0);
-        float sunHalo = pow(sunDot, 10.0);
+        float sunDisk = pow(sunDot, 1500.0) * (1.0 - nightAmount * 0.92);
+        float sunHalo = pow(sunDot, 10.0) * (1.0 - nightAmount * 0.55);
         color += sunColor * sunDisk * 4.2 + vec3(1.0, 0.31, 0.12) * sunHalo * 0.22;
-        color += vec3(0.22, 0.08, 0.055) * exp(-abs(dir.y) * 14.0) * 0.16;
+        vec3 moonDirection = normalize(vec3(-sunDirection.x, 0.24 + abs(sunDirection.y) * 0.7, -sunDirection.z));
+        float moonDot = max(dot(dir, moonDirection), 0.0);
+        color += vec3(0.72, 0.82, 1.0) * pow(moonDot, 900.0) * nightAmount * 1.5;
+        color += vec3(0.18, 0.27, 0.52) * pow(moonDot, 12.0) * nightAmount * 0.12;
 
-        // Perspective-projected cloud field. Four octaves are enough for a
-        // wide sky at this camera height and keep the sky pass effectively free.
-        float cloudMask = smoothstep(0.015, 0.16, dir.y);
+        // Sparse, restrained stars keep the open sky from reading as a flat
+        // gradient while remaining almost free on mobile GPUs.
+        float starField = hash31(floor(dir * 430.0));
+        float stars = step(0.9972, starField) * smoothstep(0.02, 0.3, dir.y) * nightAmount;
+        stars *= 0.55 + 0.45 * sin(time * 1.4 + starField * 50.0);
+        color += vec3(0.78, 0.88, 1.0) * stars * 1.35;
+
+        // Two cloud layers: a broad warm bank and a darker storm shelf. The
+        // transition is driven by EnvironmentSystem rather than a hard weather
+        // branch, so rain arrives and clears without a palette pop.
+        float cloudMask = smoothstep(0.012, 0.16, dir.y);
         vec2 cloudUV = dir.xz / max(0.18, dir.y + 0.24);
-        float low = fbm(cloudUV * 0.72 + vec2(time * 0.0035, time * 0.0012));
-        float detail = fbm(cloudUV * 1.84 - vec2(time * 0.008, -time * 0.002));
-        float cloud = smoothstep(0.52, 0.73, low * 0.72 + detail * 0.38) * cloudMask;
-        vec3 highCloud = mix(vec3(0.30, 0.19, 0.28), vec3(1.12, 0.56, 0.37), smoothstep(0.16, 0.68, h));
-        color = mix(color, highCloud, cloud * 0.84);
+        float low = fbm(cloudUV * 0.66 + vec2(time * 0.0035, time * 0.0012));
+        float detail = fbm(cloudUV * 1.72 - vec2(time * 0.008, -time * 0.002));
+        float threshold = mix(0.7, 0.36, cloudCover);
+        float cloud = smoothstep(threshold, threshold + 0.19, low * 0.7 + detail * 0.4) * cloudMask;
+        vec3 highCloud = mix(vec3(0.23, 0.15, 0.23), vec3(1.10, 0.55, 0.34), smoothstep(0.12, 0.7, h));
+        highCloud = mix(highCloud, cloudColor * 0.72, 0.34 + rainAmount * 0.25);
+        color = mix(color, highCloud, cloud * (0.8 + cloudCover * 0.12));
+
+        float stormShelf = smoothstep(0.38, 0.68, fbm(cloudUV * 0.34 + vec2(time * 0.001, 8.3)));
+        stormShelf *= smoothstep(0.015, 0.19, dir.y) * rainAmount * cloudCover;
+        color = mix(color, vec3(0.055, 0.05, 0.085), stormShelf * 0.62);
 
         float streak = smoothstep(0.54, 0.78, noise21(vec2(cloudUV.x * 1.2 + time * 0.006, cloudUV.y * 7.5)));
-        color += cloudColor * streak * smoothstep(0.02, 0.12, dir.y) * (1.0 - smoothstep(0.28, 0.62, h)) * 0.18;
+        color += cloudColor * streak * smoothstep(0.02, 0.12, dir.y) * (1.0 - smoothstep(0.28, 0.62, h)) * (0.12 + rainAmount * 0.13);
 
-        // A subtle luminance shoulder avoids banding in the broad sunset gradient.
+        // A thin horizon veil sells the scale of the city and ocean without
+        // requiring a second full-screen fog pass.
+        color += horizonColor * exp(-abs(dir.y) * 16.0) * (0.055 + rainAmount * 0.025);
         color += (hash21(gl_FragCoord.xy + time) - 0.5) / 255.0;
         gl_FragColor = vec4(color, 1.0);
       }
@@ -116,16 +148,22 @@ function makeOcean(scene) {
       skyTint: { value: new THREE.Color(0xb36870) },
       glint: { value: new THREE.Color(0xffd8a2) },
       sunDirection: { value: SUN_DIRECTION.clone() },
+      cloudCover: { value: 0.24 },
+      rainAmount: { value: 0 },
+      nightAmount: { value: 0 },
     },
     vertexShader: `
       uniform float time;
+      uniform float rainAmount;
       varying vec3 vWorld;
       void main() {
         vec3 p = position;
+        float chop = 1.0 + rainAmount * 1.65;
         float w = sin(p.x * 0.032 + time * 0.75) * 0.11
                 + sin(p.z * 0.025 - time * 1.05) * 0.075
                 + sin((p.x + p.z) * 0.078 + time * 1.8) * 0.022;
-        p.y += w;
+        p.y += w * chop;
+        p.x += sin(p.z * 0.047 + time * 0.63) * rainAmount * 0.045;
         vec4 world = modelMatrix * vec4(p, 1.0);
         vWorld = world.xyz;
         gl_Position = projectionMatrix * viewMatrix * world;
@@ -138,6 +176,9 @@ function makeOcean(scene) {
       uniform vec3 skyTint;
       uniform vec3 glint;
       uniform vec3 sunDirection;
+      uniform float cloudCover;
+      uniform float rainAmount;
+      uniform float nightAmount;
       varying vec3 vWorld;
 
       void main() {
@@ -152,13 +193,17 @@ function makeOcean(scene) {
         float crossBands = sin(vWorld.z * 0.07 - vWorld.x * 0.11 - time * 1.1) * 0.5 + 0.5;
         float coastline = clamp((vWorld.x - 1010.0) / 220.0, 0.0, 1.0);
         vec3 color = mix(shallow, deep, smoothstep(0.0, 0.82, coastline));
-        color = mix(color, skyTint, fresnel * 0.68);
+        color *= mix(1.0, 0.7, cloudCover * 0.42 + rainAmount * 0.12);
+        color = mix(color, skyTint, fresnel * (0.6 + cloudCover * 0.12));
         float specular = pow(max(dot(reflect(-viewDir, normal), sunDirection), 0.0), 260.0);
-        color += glint * specular * 2.8;
-        color += glint * pow(bands * crossBands, 13.0) * 0.24;
+        color += glint * specular * (2.8 - nightAmount * 2.05) * (1.0 - cloudCover * 0.42);
+        float crossSparkle = pow(bands * crossBands, 13.0);
+        color += glint * crossSparkle * (0.24 + rainAmount * 0.08);
+        float whitecaps = smoothstep(0.54, 0.82, bands * crossBands + rainAmount * 0.16) * rainAmount;
+        color += vec3(0.64, 0.78, 0.8) * whitecaps * 0.15;
         float shoreFoam = smoothstep(0.0, 0.26, sin(vWorld.z * 0.28 + time * 1.8 + sin(vWorld.z * 0.09) * 2.4) * 0.5 + 0.5);
         shoreFoam *= 1.0 - smoothstep(1002.0, 1024.0, vWorld.x);
-        color += vec3(0.84, 0.94, 0.92) * shoreFoam * 0.075;
+        color += vec3(0.84, 0.94, 0.92) * shoreFoam * (0.075 + rainAmount * 0.035);
         gl_FragColor = vec4(color, 1.0);
       }
     `,
@@ -1581,6 +1626,7 @@ function createRoadPuddles(parent, roads) {
   }));
   const group = new THREE.Group();
   group.name = 'RoadWetPatches';
+  group.userData.material = material;
   parent.add(group);
 
   for (const road of roads) {
@@ -1602,6 +1648,7 @@ function createRoadPuddles(parent, roads) {
       group.add(patch);
     }
   }
+  return group;
 }
 
 function addPark(parent, park, grassMaterial, sidewalks, colliders, propColliders, palms) {
@@ -2162,7 +2209,7 @@ function createNeonRoadReflections(parent, roads, focus = { x: 583.5, z: 38.5 })
     .sort((a, b) => distanceToFocus(a) - distanceToFocus(b));
   for (const road of usableRoads) {
     const length = polylineLength(road.p);
-    const spacing = road.c >= 4 ? 22 : 31;
+    const spacing = road.c >= 4 ? 16 : 23;
     for (let distance = 9; distance < length - 7; distance += spacing) {
       const sample = samplePolyline(road.p, distance);
       const nx = Math.cos(sample.yaw);
@@ -2173,13 +2220,13 @@ function createNeonRoadReflections(parent, roads, focus = { x: 583.5, z: 38.5 })
         y: 0.113 + (Number(road.id) % 11) * 0.0016,
         z: sample.z + nz * side * road.w * (0.28 + rng() * 0.11),
         yaw: sample.yaw + (rng() - 0.5) * 0.08,
-        width: 0.5 + rng() * 0.85,
-        length: 5 + rng() * 14,
+        width: 0.48 + rng() * 0.62,
+        length: 11 + rng() * 20,
         color: colors[Math.floor(rng() * colors.length)],
       });
-      if (transforms.length >= 220) break;
+      if (transforms.length >= 300) break;
     }
-    if (transforms.length >= 220) break;
+    if (transforms.length >= 300) break;
   }
 
   if (!transforms.length) return;
@@ -2709,6 +2756,8 @@ function createSignatureHotels(parent, data, propColliders) {
   const signatures = [
     { match: 'Leslie Hotel', label: 'LESLIE', accent: 0xe46f86, trim: 0xf4e7d1, crown: 1 },
     { match: 'Cavalier Hotel', label: 'CAVALIER', accent: 0x4bb9b2, trim: 0xf0dfc3, crown: 0 },
+    { match: 'The Carlyle', label: 'CARLYLE', accent: 0xe0bd71, trim: 0xf3ead8, crown: 0 },
+    { match: 'The Clifton', label: 'CLIFTON', accent: 0x6ab8c1, trim: 0xefe6d5, crown: 3 },
     { match: 'Penguin Hotel', label: 'PENGUIN', accent: 0x2e9399, trim: 0xf1eadb, crown: 2 },
     { match: 'McAlpin Hotel', label: 'McALPIN', accent: 0xd7666f, trim: 0xf0d4b4, crown: 3 },
     { match: 'Hotel Victor', label: 'VICTOR', accent: 0xd5a74e, trim: 0xf3eadb, crown: 0 },
@@ -2733,6 +2782,13 @@ function createSignatureHotels(parent, data, propColliders) {
       roughness: 0.68,
       metalness: 0.02,
     }));
+    const storefrontGlass = cachedMaterial('signatureStorefrontGlass', () => new THREE.MeshStandardMaterial({
+      color: 0x59462f,
+      emissive: 0xffb45f,
+      emissiveIntensity: 1.15,
+      roughness: 0.24,
+      metalness: 0.05,
+    }));
     const eastX = bounds.maxX;
     const span = Math.min(11.5, Math.max(7, bounds.maxZ - bounds.minZ - 1.5));
 
@@ -2755,6 +2811,54 @@ function createSignatureHotels(parent, data, propColliders) {
     sign.rotation.y = Math.PI / 2;
     sign.userData.noMerge = true;
     parent.add(sign);
+
+    // Three lit storefront bays turn the base from a painted wall into a
+    // readable street edge. Frames, glass, awnings and spill pools use the same
+    // geometry that is later merged into the district batch.
+    const storefrontZ = [-0.29, 0, 0.29].map((offset) => center[1] + offset * span);
+    const spillMaterial = cachedMaterial(`signatureSpill:${signature.accent}`, () => new THREE.MeshBasicMaterial({
+      color: signature.accent,
+      transparent: true,
+      opacity: 0.075,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    }));
+    for (let bay = 0; bay < storefrontZ.length; bay += 1) {
+      const z = storefrontZ[bay];
+      const glass = new THREE.Mesh(new THREE.BoxGeometry(0.07, 1.92, 1.56), storefrontGlass);
+      glass.position.set(eastX + 0.17, 1.5, z);
+      parent.add(glass);
+      for (const dz of [-0.82, 0.82]) {
+        const frame = new THREE.Mesh(new THREE.BoxGeometry(0.13, 2.16, 0.075), trim);
+        frame.position.set(eastX + 0.24, 1.56, z + dz);
+        parent.add(frame);
+      }
+      for (const y of [0.44, 2.55]) {
+        const frame = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.075, 1.72), trim);
+        frame.position.set(eastX + 0.24, y, z);
+        parent.add(frame);
+      }
+      const awning = new THREE.Mesh(roundedBox(1.58, 0.09, 1.92, 0.055, 2), accent);
+      awning.position.set(eastX + 0.9, 3.02, z);
+      awning.rotation.z = -0.12;
+      parent.add(awning);
+      const lip = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.18, 1.98), trim);
+      lip.position.set(eastX + 1.64, 2.88, z);
+      parent.add(lip);
+      const spill = new THREE.Mesh(new THREE.PlaneGeometry(2.3, 2.0), spillMaterial);
+      spill.rotation.x = -Math.PI / 2;
+      spill.position.set(eastX + 1.3, 0.157, z);
+      spill.renderOrder = 2;
+      parent.add(spill);
+      if (bay === 1) {
+        for (const sx of [-1, 1]) {
+          const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.12, 10, 7), storefrontGlass);
+          lamp.position.set(eastX + 0.28, 3.28, center[1] + sx * 0.58);
+          parent.add(lamp);
+        }
+      }
+    }
 
     // Unique facade rhythm: alternating vertical fins, balcony bands and a
     // crown silhouette for each of the named hotels.
@@ -3107,8 +3211,8 @@ export async function createRealCity(scene, renderer, options = {}) {
   const sky = makeSky(scene);
   const ocean = makeOcean(scene);
   makeGround(root, textures);
-  const { sidewalk } = createRoadNetwork(root, data.roads, textures);
-  createRoadPuddles(root, data.roads);
+  const { sidewalk, asphalt } = createRoadNetwork(root, data.roads, textures);
+  const roadPuddles = createRoadPuddles(root, data.roads);
 
   const colliders = [];
   const propColliders = [];
@@ -3247,6 +3351,9 @@ export async function createRealCity(scene, renderer, options = {}) {
     if (state.horizon) skyUniforms.horizonColor.value.copy(state.horizon);
     if (state.sun) skyUniforms.sunColor.value.copy(state.sun);
     if (state.cloud) skyUniforms.cloudColor.value.copy(state.cloud);
+    if (Number.isFinite(state.cloudCover)) skyUniforms.cloudCover.value = state.cloudCover;
+    if (Number.isFinite(state.rainBlend)) skyUniforms.rainAmount.value = state.rainBlend;
+    if (Number.isFinite(state.nightBlend)) skyUniforms.nightAmount.value = state.nightBlend;
     if (state.sunDirection) {
       dynamicSunDirection.copy(state.sunDirection).normalize();
       skyUniforms.sunDirection.value.copy(dynamicSunDirection);
@@ -3261,7 +3368,27 @@ export async function createRealCity(scene, renderer, options = {}) {
     if (Number.isFinite(state.fogDensity) && scene.fog) scene.fog.density = state.fogDensity;
     if (state.horizon) ocean.material.uniforms.skyTint.value.copy(state.horizon);
     if (state.sun) ocean.material.uniforms.glint.value.copy(state.sun);
-    sunLight.shadow.intensity = 0.55 * (1 - clamp((state.rainBlend ?? 0) * 0.65, 0, 0.65));
+    if (Number.isFinite(state.cloudCover)) ocean.material.uniforms.cloudCover.value = state.cloudCover;
+    if (Number.isFinite(state.rainBlend)) ocean.material.uniforms.rainAmount.value = state.rainBlend;
+    if (Number.isFinite(state.nightBlend)) ocean.material.uniforms.nightAmount.value = state.nightBlend;
+
+    // Road material transitions are intentionally driven by the same weather
+    // blend as the sky. This avoids puddles appearing before the rain and keeps
+    // clear roads from looking permanently lacquered.
+    const rainBlend = clamp(state.rainBlend ?? 0, 0, 1);
+    const cloudBlend = clamp(state.cloudBlend ?? 0, 0, 1);
+    asphalt.roughness = 0.64 - rainBlend * 0.46;
+    asphalt.clearcoat = 0.24 + rainBlend * 0.72;
+    asphalt.clearcoatRoughness = 0.26 - rainBlend * 0.2;
+    asphalt.envMapIntensity = 0.78 + rainBlend * 0.7;
+    roadPuddles.visible = rainBlend > 0.025 || cloudBlend > 0.82;
+    if (roadPuddles.userData.material) {
+      roadPuddles.userData.material.opacity = 0.06 + rainBlend * 0.48;
+      roadPuddles.userData.material.roughness = 0.34 - rainBlend * 0.16;
+    }
+    wetReflections.visible = rainBlend > 0.02;
+    wetReflections.material.opacity = 0.055 + rainBlend * 0.52;
+    sunLight.shadow.intensity = 0.55 * (1 - clamp(rainBlend * 0.65, 0, 0.65));
   }
 
   const mapRoadSegments = [];

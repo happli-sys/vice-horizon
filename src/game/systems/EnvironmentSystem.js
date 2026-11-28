@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { clamp, damp } from '../../utils.js';
+import { updateVehicleWetness } from '../../world/materials.js';
 
 const WEATHER_SEQUENCE = ['clear', 'cloudy', 'rain'];
 const WEATHER_LABELS = { clear: '晴朗', cloudy: '多云', rain: '降雨' };
@@ -56,6 +57,8 @@ export class EnvironmentSystem {
     this.weatherTimer = 125;
     this.rainBlend = 0;
     this.cloudBlend = 0;
+    this.cloudCover = 0.22;
+    this.nightBlend = 0;
     this.targetExposure = 1.05;
     this.uiAccumulator = 0;
     this.rain = null;
@@ -98,6 +101,7 @@ export class EnvironmentSystem {
     const targetCloud = this.weather === 'clear' ? 0 : this.weather === 'rain' ? 1 : 0.78;
     this.rainBlend = targetRain;
     this.cloudBlend = targetCloud;
+    updateVehicleWetness(this.rainBlend);
     this.game.city?.setEnvironment?.(this.environmentState());
     if (this.rain) this.updateRain(0);
     this.updateHud(true);
@@ -220,6 +224,8 @@ export class EnvironmentSystem {
     this.targetExposure = exposure;
     const angle = ((this.timeOfDay - 6) / 24) * Math.PI * 2;
     this.sunDirection.set(Math.cos(angle), Math.sin(angle), -0.32).normalize();
+    this.nightBlend = 1 - THREE.MathUtils.smoothstep(this.sunDirection.y, -0.055, 0.24);
+    this.cloudCover = clamp(0.2 + this.cloudBlend * 0.64 + this.rainBlend * 0.16, 0, 1);
     return {
       skyTop: this.colors.skyTop,
       skyMid: this.colors.skyMid,
@@ -236,6 +242,8 @@ export class EnvironmentSystem {
       fogDensity: 0.00208 + this.cloudBlend * 0.00038 + this.rainBlend * 0.00072,
       rainBlend: this.rainBlend,
       cloudBlend: this.cloudBlend,
+      cloudCover: this.cloudCover,
+      nightBlend: this.nightBlend,
     };
   }
 
@@ -250,6 +258,7 @@ export class EnvironmentSystem {
     const targetCloud = this.weather === 'clear' ? 0 : this.weather === 'rain' ? 1 : 0.78;
     this.rainBlend = damp(this.rainBlend, targetRain, 0.72, dt);
     this.cloudBlend = damp(this.cloudBlend, targetCloud, 0.55, dt);
+    updateVehicleWetness(this.rainBlend);
     this.game.city?.setEnvironment?.(this.environmentState());
     this.updateRain(dt);
     this.uiAccumulator += dt;
