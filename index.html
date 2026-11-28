@@ -154,6 +154,7 @@
             <button id="resume-button" class="primary-button" type="button"><span>继续探索</span><i>→</i></button>
             <div class="pause-options">
               <button class="ghost-button" id="quality-button" type="button">画质：电影级</button>
+              <button class="ghost-button touch-setting" id="haptic-button" type="button">震动：开启</button>
               <button class="ghost-button" id="reset-button" type="button">重置进度并回到出生点</button>
             </div>
             <div class="control-grid control-grid-desktop">
@@ -237,15 +238,43 @@
         </section>
 
         <div class="debug-stats" id="debug-stats" hidden></div>
+        <div class="runtime-diag" id="runtime-diag" hidden aria-live="polite"></div>
         <div class="loading" id="loading">
           <div class="loading-logo">VH</div>
           <div class="loading-bar"><i id="loading-bar-fill"></i></div>
           <span id="loading-status">正在连接城市资源</span>
-          <small id="loading-detail">首次进入需要下载约 17 MB 资源</small>
+          <small id="loading-detail">首次进入约 16 MB，其余资源会在进城后后台加载</small>
+          <small class="loading-version" id="loading-version">BUILD</small>
           <button class="loading-retry" id="loading-retry" type="button" hidden>重新加载</button>
         </div>
       </div>
     </div>
+    <script>
+      (() => {
+        const showEarlyFailure = (detail) => {
+          const loading = document.getElementById('loading');
+          if (!loading || loading.classList.contains('gone')) return;
+          loading.classList.add('failed');
+          const status = document.getElementById('loading-status');
+          const copy = document.getElementById('loading-detail');
+          const retry = document.getElementById('loading-retry');
+          if (status) status.textContent = '游戏资源加载失败';
+          if (copy) copy.textContent = detail;
+          if (retry) {
+            retry.hidden = false;
+            retry.onclick = () => location.reload();
+          }
+        };
+        window.__VH_EARLY_BOOT_TIMER__ = window.setTimeout(() => {
+          showEarlyFailure('页面脚本没有完成加载。请确认网络可访问当前站点，然后重新加载。');
+        }, 22000);
+        window.addEventListener('error', (event) => {
+          if (event.target instanceof HTMLScriptElement) {
+            showEarlyFailure('核心脚本下载失败。请切换网络后重新加载。');
+          }
+        }, true);
+      })();
+    </script>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>

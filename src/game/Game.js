@@ -38,6 +38,32 @@ import {
 const CAR_COLORS = [0xa91f38, 0x1f5d78, 0xd8d3ca, 0x26364d, 0x8f3b2f, 0x3e6757, 0xb72e47, 0x202127, 0xc99538];
 const PLAYER_WALK_SPEED = 2.55;
 const PLAYER_RUN_SPEED = 9.6;
+const QUALITY_STORAGE_KEY = 'vice-horizon-quality-v1';
+const HAPTICS_STORAGE_KEY = 'vice-horizon-haptics-v1';
+const QUALITY_ORDER = ['cinematic', 'balanced', 'performance'];
+const QUALITY_PRESETS = {
+  cinematic: {
+    label: '电影级',
+    mobileDpr: 2.25,
+    desktopDpr: 1.8,
+    bloom: true,
+    minScale: 0.88,
+  },
+  balanced: {
+    label: '均衡',
+    mobileDpr: 1.65,
+    desktopDpr: 1.5,
+    bloom: true,
+    minScale: 0.82,
+  },
+  performance: {
+    label: '流畅优先',
+    mobileDpr: 1.15,
+    desktopDpr: 1.25,
+    bloom: false,
+    minScale: 0.76,
+  },
+};
 const PLAYER_CHARACTER_OPTIONS = {
   isPlayer: true,
   seed: 0.33,
@@ -266,7 +292,15 @@ export class Game {
     this.perfRenderSum = 0;
     const params = new URLSearchParams(window.location.search);
     this.postDisabled = params.has('nopost');
-    this.quality = this.postDisabled ? 'performance' : 'cinematic';
+    this.diagMode = params.has('diag');
+    this.debugMode ||= params.has('debug');
+    const storedQuality = this.readSetting(QUALITY_STORAGE_KEY);
+    const requestedQuality = params.get('quality');
+    this.quality = this.postDisabled
+      ? 'performance'
+      : (QUALITY_PRESETS[requestedQuality] ? requestedQuality : (QUALITY_PRESETS[storedQuality] ? storedQuality : 'cinematic'));
+    this.qualityWarmupUntil = 0;
+    this.hapticsEnabled = this.readSetting(HAPTICS_STORAGE_KEY) !== 'off';
     this.mapAccumulator = 0;
     this.hudAccumulator = 0;
     this.ambientAccumulator = 0;
@@ -294,9 +328,16 @@ export class Game {
     this.targetFrameRate = 60;
     this.renderScale = 1;
     this.basePixelRatio = 1;
+    this.canvasPixelRatio = 1;
     this.frameCostMs = 16.67;
     this.lastResolutionAdjustAt = 0;
     this.adaptiveFrameCount = 0;
+    this.diagAccumulator = 0;
+    this.diagFrames = 0;
+    this.diagFrameCost = 0;
+    this.diagUpdateMs = 0;
+    this.diagRenderMs = 0;
+    this.rendererName = '';
     this.waterEdgeX = 1010;
     this.worldBounds = { minX: -965, maxX: 1010, minZ: -1410, maxZ: 1080 };
     this.minimapBase = null;
@@ -307,11 +348,28 @@ export class Game {
     this.studioMode = false;
   }
 
+  readSetting(key) {
+    try {
+      return window.localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  }
+
+  writeSetting(key, value) {
+    try {
+      window.localStorage.setItem(key, value);
+    } catch {
+      // Private browsing can reject storage. Settings still apply this session.
+    }
+  }
+
   async boot() {
     this.setupRenderer();
     this.setLoadingProgress(4, '正在启动 WebGL', '初始化渲染器与城市画布');
     this.setupPostProcessing();
     this.setupUI();
+    this.setupRuntimeDiagnostics();
     this.setLoadingProgress(8, '正在下载角色资源', '首次进入会缓存到浏览器');
     const charactersPromise = preloadInitialCharacters((loaded, total) => {
       const percent = 8 + (loaded / Math.max(1, total)) * 42;
@@ -367,7 +425,10 @@ export class Game {
       powerPreference: 'high-performance',
       alpha: false,
     });
-    const pixelCap = new URLSearchParams(window.location.search).has('lowres') ? 1.45 : (this.isMobile ? 2.25 : 1.8);
+    const preset = QUALITY_PRESETS[this.quality] ?? QUALITY_PRESETS.cinematic;
+    const pixelCap = new URLSearchParams(window.location.search).has('lowres')
+      ? 1.45
+      : (this.isMobile ? preset.mobileDpr : preset.desktopDpr);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, pixelCap));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -378,6 +439,15 @@ export class Game {
     this.renderer.domElement.tabIndex = 0;
     this.renderer.info.autoReset = false;
     document.getElementById('scene-root').appendChild(this.renderer.domElement);
+    try {
+      const gl = this.renderer.getContext();
+      const debugInfo = gl.getExtension('WEBGL_debug_renderer_info');
+      this.rendererName = debugInfo
+        ? gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL)
+        : `${this.renderer.capabilities.isWebGL2 ? 'WebGL2' : 'WebGL1'} · ${gl.getParameter(gl.VERSION)}`;
+    } catch {
+      this.rendererName = 'WebGL';
+    }
   }
 
   async createEnvironment() {
@@ -1104,8 +1174,8 @@ export class Game {
       // Collision durability is event-based: 15 hard hits for ordinary cars,
       // 30 for the hauler and 10 for the motorcycle. High-speed impacts still
       // produce stronger particles, shake and knockback without one-shotting.
-      data.collisionHits = (data.collisionHits ?? 0) + 1;
       const limit = data.collisionLimit ?? 15;
+      data.collisionHits = Math.min(limit, (data.collisionHits ?? 0) + 1);
       data.health = clamp(data.health - 100 / limit, 0, 100);
       if (car === this.playerCar && this.elapsed - (data.lastImpactToastAt ?? -Infinity) > 0.55) {
         data.lastImpactToastAt = this.elapsed;
@@ -1434,7 +1504,7 @@ export class Game {
       'prompt-copy', 'toast-stack', 'subtitle', 'start-screen', 'start-button', 'pause-screen',
       'resume-button', 'quality-button', 'reset-button', 'help-button', 'sound-button', 'debug-stats',
       'damage-vignette', 'minimap', 'touch-action', 'touch-fire', 'touch-brake', 'touch-stick', 'touch-knob',
-      'touch-weapon', 'orientation-hint', 'cinematic-bars',
+      'touch-weapon', 'orientation-hint', 'cinematic-bars', 'runtime-diag', 'haptic-button',
     ];
     ids.forEach((id) => {
       this.ui[id] = document.getElementById(id);
@@ -1449,6 +1519,7 @@ export class Game {
     this.ui['start-button'].addEventListener('click', () => this.startGame());
     this.ui['resume-button'].addEventListener('click', () => this.setPaused(false));
     this.ui['quality-button'].addEventListener('click', () => this.toggleQuality());
+    this.ui['haptic-button'].addEventListener('click', () => this.toggleHaptics());
     this.ui['reset-button'].addEventListener('click', () => {
       this.setPaused(false);
       this.respawn('已回到 STARFISH COAST');
@@ -1457,6 +1528,7 @@ export class Game {
     document.getElementById('pose-button')?.addEventListener('click', () => this.togglePoseStudio());
     this.ui['sound-button'].addEventListener('click', () => this.toggleMute());
     this.updateQualityButton();
+    this.updateHapticsButton();
     this.updateTouchHud();
     this.updateActionLabels();
   }
@@ -1505,7 +1577,7 @@ export class Game {
       if (event.code === 'KeyM') this.toggleMute();
       if (event.code === 'KeyH' && !this.paused) this.setPaused(true);
       if (event.code === 'Escape') {
-        if (!this.paused) this.setPaused(true);
+        this.setPaused(!this.paused);
       }
     });
     window.addEventListener('keyup', (event) => {
@@ -1513,8 +1585,10 @@ export class Game {
     });
     window.addEventListener('blur', () => {
       this.keys = {};
+      this.resetTouchInputs();
       if (this.studioMode) this.togglePoseStudio(false);
-      if (this.started && !this.paused && !this.isMobile) this.setPaused(true);
+      if (this.started && !this.paused) this.setPaused(true);
+      this.releaseWakeLock();
     });
     document.addEventListener('pointerlockchange', () => {
       if (!this.started || this.isMobile || this.studioMode) return;
@@ -1582,6 +1656,11 @@ export class Game {
       if (document.hidden && this.studioMode) this.togglePoseStudio(false);
       if (document.hidden && this.started && !this.paused) this.setPaused(true);
     });
+    window.addEventListener('pagehide', () => {
+      if (this.studioMode) this.togglePoseStudio(false);
+      if (this.started && !this.paused) this.setPaused(true);
+      this.releaseWakeLock();
+    });
   }
 
   setTouchMode(active) {
@@ -1596,7 +1675,9 @@ export class Game {
     document.getElementById('game-shell')?.classList.toggle('touch-active', active);
     if (active) {
       this.ui['touch-knob'].style.transform = 'translate(-50%,-50%)';
+      this.enterTouchImmersive();
     }
+    if (this.renderer) this.resize();
     this.updateTouchHud();
     this.updateActionLabels();
     this.updateOrientationHint();
@@ -1652,8 +1733,46 @@ export class Game {
   }
 
   haptic(pattern = 10) {
-    if (!this.touchMode || typeof navigator.vibrate !== 'function') return;
+    if (!this.touchMode || !this.hapticsEnabled || typeof navigator.vibrate !== 'function') return;
     navigator.vibrate(pattern);
+  }
+
+  toggleHaptics() {
+    this.hapticsEnabled = !this.hapticsEnabled;
+    this.writeSetting(HAPTICS_STORAGE_KEY, this.hapticsEnabled ? 'on' : 'off');
+    this.updateHapticsButton();
+    if (this.hapticsEnabled) {
+      if (typeof navigator.vibrate === 'function') navigator.vibrate(12);
+      this.toast('触控震动已开启');
+    } else {
+      this.toast('触控震动已关闭');
+    }
+  }
+
+  updateHapticsButton() {
+    const button = this.ui['haptic-button'];
+    if (!button) return;
+    button.hidden = typeof navigator.vibrate !== 'function';
+    button.textContent = `震动：${this.hapticsEnabled ? '开启' : '关闭'}`;
+    button.setAttribute('aria-pressed', String(this.hapticsEnabled));
+  }
+
+  async enterTouchImmersive() {
+    if (!this.touchMode) return;
+    try {
+      if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+        await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+      }
+    } catch {
+      // iOS Safari and in-app browsers may not expose fullscreen.
+    }
+    try {
+      if (screen.orientation?.lock && window.innerHeight > window.innerWidth) {
+        await screen.orientation.lock('landscape');
+      }
+    } catch {
+      // Orientation locking is optional; the visible landscape hint remains.
+    }
   }
 
   async requestWakeLock() {
@@ -1671,12 +1790,27 @@ export class Game {
     this.wakeLock = null;
   }
 
+  resetTouchInputs() {
+    this.touch.x = 0;
+    this.touch.y = 0;
+    this.touch.active = false;
+    this.touch.brake = false;
+    this.touch.lookId = null;
+    this.stopTouchFire?.();
+    this.ui['touch-stick']?.classList.remove('active');
+    if (this.ui['touch-knob']) this.ui['touch-knob'].style.transform = 'translate(-50%,-50%)';
+    for (const id of ['touch-action', 'touch-fire', 'touch-brake', 'touch-weapon']) {
+      this.ui[id]?.classList.remove('is-pressed');
+    }
+  }
+
   setupTouchControls() {
     const stick = this.ui['touch-stick'];
     const knob = this.ui['touch-knob'];
     let stickPointer = null;
 
-    const resetStick = () => {
+    const resetStick = (event = null) => {
+      if (event && stickPointer !== null && event.pointerId !== stickPointer) return;
       stickPointer = null;
       this.touch.x = 0;
       this.touch.y = 0;
@@ -1688,6 +1822,7 @@ export class Game {
     stick.addEventListener('pointerdown', (event) => {
       if (!this.started || this.paused || this.studioMode) return;
       event.preventDefault();
+      if (stickPointer !== null) return;
       this.setTouchMode(true);
       this.dismissOrientationHint();
       stickPointer = event.pointerId;
@@ -1697,19 +1832,25 @@ export class Game {
       this.updateTouchStick(event, stick, knob);
     });
     stick.addEventListener('pointermove', (event) => {
-      if (event.pointerId !== stickPointer || this.studioMode) return;
+      if (event.pointerId !== stickPointer || this.paused || this.studioMode) return;
       event.preventDefault();
       this.updateTouchStick(event, stick, knob);
     });
     stick.addEventListener('pointerup', resetStick);
     stick.addEventListener('pointercancel', resetStick);
+    stick.addEventListener('lostpointercapture', resetStick);
 
-    this.ui['touch-action'].addEventListener('pointerdown', (event) => {
+    const action = this.ui['touch-action'];
+    action.addEventListener('pointerdown', (event) => {
       event.preventDefault();
       if (!this.started || this.paused || this.studioMode) return;
+      this.dismissOrientationHint();
+      action.classList.add('is-pressed');
       this.interact();
       this.haptic(8);
     });
+    action.addEventListener('pointerup', () => action.classList.remove('is-pressed'));
+    action.addEventListener('pointercancel', () => action.classList.remove('is-pressed'));
 
     const fire = this.ui['touch-fire'];
     let firePointer = null;
@@ -1718,6 +1859,7 @@ export class Game {
       firePointer = null;
       if (fireRepeat !== null) window.clearInterval(fireRepeat);
       fireRepeat = null;
+      fire.classList.remove('is-pressed');
     };
     this.stopTouchFire = stopFire;
     const attack = () => {
@@ -1728,53 +1870,65 @@ export class Game {
     fire.addEventListener('pointerdown', (event) => {
       event.preventDefault();
       if (!this.started || this.paused || this.studioMode) return;
+      if (firePointer !== null) return;
+      this.dismissOrientationHint();
       firePointer = event.pointerId;
       fire.setPointerCapture(event.pointerId);
+      fire.classList.add('is-pressed');
       attack();
       this.haptic(9);
       fireRepeat = window.setInterval(attack, this.weapon.equipped ? 215 : 480);
     });
     fire.addEventListener('pointerup', stopFire);
     fire.addEventListener('pointercancel', stopFire);
-    fire.addEventListener('pointerleave', (event) => {
-      if (event.pointerId === firePointer) stopFire();
-    });
+    fire.addEventListener('lostpointercapture', stopFire);
 
-    this.ui['touch-weapon'].addEventListener('pointerdown', (event) => {
+    const weapon = this.ui['touch-weapon'];
+    weapon.addEventListener('pointerdown', (event) => {
       event.preventDefault();
       if (!this.started || this.paused || this.studioMode || this.mode !== 'foot' || this.carjackState) return;
+      this.dismissOrientationHint();
+      weapon.classList.add('is-pressed');
       this.toggleWeapon();
       this.haptic(8);
       this.updateTouchHud();
     });
+    weapon.addEventListener('pointerup', () => weapon.classList.remove('is-pressed'));
+    weapon.addEventListener('pointercancel', () => weapon.classList.remove('is-pressed'));
 
     const brake = this.ui['touch-brake'];
     let secondaryPointer = null;
     brake.addEventListener('pointerdown', (event) => {
       event.preventDefault();
       if (!this.started || this.paused || this.studioMode || this.carjackState) return;
+      this.dismissOrientationHint();
       if (this.mode === 'foot') {
         this.jump();
+        brake.classList.add('is-pressed');
+        window.setTimeout(() => brake.classList.remove('is-pressed'), 110);
         this.haptic(8);
         return;
       }
+      if (secondaryPointer !== null) return;
       secondaryPointer = event.pointerId;
       this.touch.brake = this.mode === 'vehicle';
       brake.setPointerCapture(event.pointerId);
+      brake.classList.add('is-pressed');
     });
     const endBrake = (event) => {
       if (event && secondaryPointer !== null && event.pointerId !== secondaryPointer) return;
       secondaryPointer = null;
       this.touch.brake = false;
+      brake.classList.remove('is-pressed');
     };
     brake.addEventListener('pointerup', endBrake);
     brake.addEventListener('pointercancel', endBrake);
-    brake.addEventListener('pointerleave', (event) => {
-      if (event.pointerId === secondaryPointer) endBrake(event);
-    });
+    brake.addEventListener('lostpointercapture', endBrake);
 
     this.renderer.domElement.addEventListener('pointerdown', (event) => {
       if (event.pointerType !== 'touch' || !this.started || this.paused || this.studioMode) return;
+      if (this.touch.lookId !== null) return;
+      this.dismissOrientationHint();
       this.touch.lookId = event.pointerId;
       this.touch.lastX = event.clientX;
       this.touch.lastY = event.clientY;
@@ -1795,6 +1949,7 @@ export class Game {
     };
     this.renderer.domElement.addEventListener('pointerup', endLook);
     this.renderer.domElement.addEventListener('pointercancel', endLook);
+    this.renderer.domElement.addEventListener('lostpointercapture', endLook);
   }
 
   updateTouchStick(event, stick, knob) {
@@ -1809,14 +1964,28 @@ export class Game {
       dx = dx / length * radius;
       dy = dy / length * radius;
     }
-    this.touch.x = dx / radius;
-    this.touch.y = dy / radius;
+    const rawX = dx / radius;
+    const rawY = dy / radius;
+    const magnitude = Math.hypot(rawX, rawY);
+    const deadzone = 0.12;
+    if (magnitude <= deadzone) {
+      this.touch.x = 0;
+      this.touch.y = 0;
+    } else {
+      const adjusted = Math.min(1, (magnitude - deadzone) / (1 - deadzone));
+      const scale = adjusted / magnitude;
+      this.touch.x = rawX * scale;
+      this.touch.y = rawY * scale;
+    }
     knob.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`;
   }
 
   startGame() {
     if (this.started) return;
     this.started = true;
+    this.qualityWarmupUntil = performance.now() + 10000;
+    this.renderScale = 1;
+    this.resize();
     this.ui['start-screen'].classList.add('gone');
     document.getElementById('game-shell')?.classList.remove('not-started');
     this.updateHud();
@@ -1828,6 +1997,7 @@ export class Game {
     if (!this.isMobile) {
       this.lockPointer();
     }
+    if (this.touchMode) this.enterTouchImmersive();
     this.updateActionLabels();
     this.updateTouchHud();
     this.updateOrientationHint();
@@ -1854,15 +2024,9 @@ export class Game {
       }
       this.studioMode = true;
       this.keys = {};
-      this.touch.x = 0;
-      this.touch.y = 0;
-      this.touch.active = false;
-      this.touch.brake = false;
-      this.touch.lookId = null;
-      this.stopTouchFire?.();
+      this.resetTouchInputs();
       this.pointerLook.active = false;
       this.pointerLook.id = null;
-      this.ui['touch-knob'].style.transform = 'translate(-50%,-50%)';
       this.audio.updateVehicle(0, 0, false);
       this.poseStudio?.activate();
       this.showSubtitle('<b>POSE / CAMERA</b> · 拖动关节调整姿势，拖拽画面环绕机位。', 3.2);
@@ -1884,10 +2048,7 @@ export class Game {
     if (paused) {
       this.lastRenderTime = performance.now();
       this.keys = {};
-      this.touch.x = 0;
-      this.touch.y = 0;
-      this.touch.brake = false;
-      this.stopTouchFire?.();
+      this.resetTouchInputs();
       this.audio.updateVehicle(0, 0, false);
       this.audio.stopRadio();
       this.releaseWakeLock();
@@ -1920,33 +2081,48 @@ export class Game {
   }
 
   toggleQuality() {
-    this.quality = this.quality === 'cinematic' ? 'performance' : 'cinematic';
+    if (this.postDisabled) {
+      this.toast('当前使用性能调试参数，后期处理已停用');
+      return;
+    }
+    const currentIndex = Math.max(0, QUALITY_ORDER.indexOf(this.quality));
+    this.quality = QUALITY_ORDER[(currentIndex + 1) % QUALITY_ORDER.length];
+    this.writeSetting(QUALITY_STORAGE_KEY, this.quality);
     this.renderScale = 1;
     this.frameCostMs = 16.67;
+    this.qualityWarmupUntil = performance.now() + 2500;
     this.updateQualityButton();
     this.resize();
-    this.toast(this.quality === 'cinematic' ? '画质：电影级' : '画质：流畅优先');
+    const preset = QUALITY_PRESETS[this.quality];
+    this.toast(`画质：${preset.label} · <b>${preset.bloom ? 'Bloom 开启' : 'Bloom 关闭'}</b>`);
   }
 
   updateQualityButton() {
-    this.ui['quality-button'].textContent = this.quality === 'cinematic' ? '画质：电影级' : '画质：流畅优先';
+    const preset = QUALITY_PRESETS[this.quality] ?? QUALITY_PRESETS.cinematic;
+    this.ui['quality-button'].textContent = `画质：${preset.label}`;
+    this.ui['quality-button'].title = '依次切换 电影级 / 均衡 / 流畅优先；默认电影级';
   }
 
   resize() {
     const width = window.innerWidth;
     const height = window.innerHeight;
+    const preset = QUALITY_PRESETS[this.quality] ?? QUALITY_PRESETS.cinematic;
+    const pixelCap = new URLSearchParams(window.location.search).has('lowres')
+      ? 1.45
+      : (this.isMobile ? preset.mobileDpr : preset.desktopDpr);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     this.basePixelRatio = Math.min(
       window.devicePixelRatio || 1,
-      this.quality === 'cinematic' ? (this.isMobile ? 2.25 : 1.8) : (this.isMobile ? 1.15 : 1.25),
+      pixelCap,
     );
     const ratio = this.basePixelRatio * this.renderScale;
+    this.canvasPixelRatio = ratio;
     this.renderer.setPixelRatio(ratio);
     this.renderer.setSize(width, height);
     this.composer.setPixelRatio(ratio);
     this.composer.setSize(width, height);
-    this.bloomPass.enabled = this.quality === 'cinematic';
+    this.bloomPass.enabled = !this.postDisabled && preset.bloom;
     this.cinematicGradePass.enabled = !this.postDisabled;
     if (this.cinematicGradePass.uniforms.resolution) {
       this.cinematicGradePass.uniforms.resolution.value.set(width * ratio, height * ratio);
@@ -1954,31 +2130,73 @@ export class Game {
   }
 
   updateAdaptiveResolution(frameMs) {
-    // The native DOM HUD stays sharp at every scale. The 3D target only steps
-    // down after a sustained sub-48-FPS period and recovers slowly, so capable
-    // GPUs keep the original 1.8x cinematic precision without oscillating.
+    // Keep the full artistic resolution for the first ten seconds. Beyond that,
+    // step down only after a sustained slow period and recover slowly. The DOM
+    // HUD stays sharp at every scale, and the cinematic preset never removes
+    // Bloom or swaps in lower-quality assets.
     if (!this.started || this.paused || this.studioMode || frameMs <= 0 || frameMs > 120) return;
+    if (performance.now() < this.qualityWarmupUntil) return;
     // Native-resolution displays already render at the artistic target. Only
     // high-DPI targets can recover meaningful GPU time without visibly
     // softening the 3D scene, so leave 1x displays at their exact resolution.
     if (this.basePixelRatio <= 1.05) return;
     this.frameCostMs += (frameMs - this.frameCostMs) * 0.075;
     this.adaptiveFrameCount += 1;
-    if (this.adaptiveFrameCount < 60) return;
+    if (this.adaptiveFrameCount < 90) return;
     this.adaptiveFrameCount = 0;
     const now = performance.now();
-    if (now - this.lastResolutionAdjustAt < 2300) return;
-    const minScale = this.quality === 'cinematic' ? 0.88 : 0.76;
+    if (now - this.lastResolutionAdjustAt < 2600) return;
+    const preset = QUALITY_PRESETS[this.quality] ?? QUALITY_PRESETS.cinematic;
+    const minScale = preset.minScale;
     let nextScale = this.renderScale;
-    if (this.frameCostMs > 22 && this.renderScale > minScale) {
+    if (this.frameCostMs > 22.5 && this.renderScale > minScale) {
       nextScale = Math.max(minScale, this.renderScale - 0.04);
-    } else if (this.frameCostMs < 18.2 && this.renderScale < 1) {
+    } else if (this.frameCostMs < 18.6 && this.renderScale < 1) {
       nextScale = Math.min(1, this.renderScale + 0.025);
     }
     if (Math.abs(nextScale - this.renderScale) < 0.001) return;
     this.renderScale = nextScale;
     this.lastResolutionAdjustAt = now;
     this.resize();
+  }
+
+  setupRuntimeDiagnostics() {
+    const node = this.ui['runtime-diag'];
+    if (!node) return;
+    node.hidden = !this.diagMode;
+    document.getElementById('game-shell')?.classList.toggle('diag-active', this.diagMode);
+  }
+
+  updateRuntimeDiagnostics(dt, updateMs, renderMs) {
+    if (!this.diagMode || !this.ui['runtime-diag']) return;
+    this.diagAccumulator += dt;
+    this.diagFrames += 1;
+    this.diagFrameCost += dt * 1000;
+    this.diagUpdateMs += updateMs;
+    this.diagRenderMs += renderMs;
+    if (this.diagAccumulator < 0.5) return;
+    const fps = this.diagFrames / this.diagAccumulator;
+    const frameMs = this.diagFrameCost / this.diagFrames;
+    const update = this.diagUpdateMs / this.diagFrames;
+    const render = this.diagRenderMs / this.diagFrames;
+    const canvas = this.renderer.domElement;
+    const rigType = this.player?.userData?.rig?.type ?? 'loading';
+    const sw = navigator.serviceWorker?.controller ? 'active' : ('serviceWorker' in navigator ? 'waiting' : 'off');
+    const errors = window.__VH_ERRORS__?.length ? ` · ERR ${window.__VH_ERRORS__.length}` : '';
+    const rendererName = (this.rendererName || 'WebGL').replace(/\s+/g, ' ').slice(0, 54);
+    const bootMs = window.__VH_BOOT_DURATION_MS__;
+    this.ui['runtime-diag'].textContent = [
+      `${window.__VH_VERSION__ ?? 'dev'} · ${QUALITY_PRESETS[this.quality]?.label ?? this.quality} · ${fps.toFixed(0)} FPS`,
+      `${frameMs.toFixed(1)}ms · U ${update.toFixed(1)} / R ${render.toFixed(1)} · ${this.renderScale.toFixed(2)}×`,
+      `DPR ${(window.devicePixelRatio || 1).toFixed(2)} · render ${this.canvasPixelRatio.toFixed(2)}× · ${canvas.width}×${canvas.height}`,
+      `Bloom ${this.bloomPass?.enabled ? 'on' : 'off'} · ${rigType} · SW ${sw}${errors}`,
+      bootMs ? `boot ${(bootMs / 1000).toFixed(1)}s · ${rendererName}` : rendererName,
+    ].join('\n');
+    this.diagAccumulator = 0;
+    this.diagFrames = 0;
+    this.diagFrameCost = 0;
+    this.diagUpdateMs = 0;
+    this.diagRenderMs = 0;
   }
 
   startReminder() {
@@ -4575,6 +4793,7 @@ export class Game {
     else this.renderer.render(this.scene, this.camera);
     this.updateAdaptiveResolution(frameMs);
     const renderMs = performance.now() - updateEnd;
+    this.updateRuntimeDiagnostics(dt, updateEnd - updateStart, renderMs);
     if (this.debugMode && this.ui['debug-stats']) {
       this.perfFrames += 1;
       this.perfTime += dt;

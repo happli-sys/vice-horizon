@@ -6,6 +6,8 @@
 
 在线试玩：<https://happli-sys.github.io/vice-horizon/>
 
+当前版本：**v1.1.0 手机稳定与高清版**。新增可追踪构建版本、三档画质记忆、生产版快速缓存、加载超时恢复、手机运行诊断、触控多点容错与震动开关。
+
 ## 运行
 
 ```bash
@@ -20,7 +22,7 @@ npm run build
 npm run preview
 ```
 
-打开 `http://localhost:4173/`。性能调试面板使用 `http://localhost:4173/?debug=1`。
+打开 `http://localhost:4173/`。性能调试面板使用 `http://localhost:4173/?debug=1`，手机画质与启动诊断使用 `http://localhost:4173/?diag=1`。
 
 ## 核心玩法
 
@@ -57,7 +59,7 @@ npm run preview
 | `R` | 换弹 | - |
 | `X` | - | 切换电台 |
 | `P` | 姿势 / 镜头工作室 | - |
-| `H` / `Esc` | 暂停 | 暂停 |
+| `H` / `Esc` | 暂停；`Esc` 继续 | 暂停；`Esc` 继续 |
 | `M` | 静音 | 静音 |
 
 ### 手机触控
@@ -65,12 +67,15 @@ npm run preview
 - 自动识别 iPhone、Android、iPadOS 桌面模式和横屏触控设备，无需手动切换模式。
 - 左侧轮盘控制移动 / 油门与转向，推到底自动进入冲刺；拖动画面旋转第三人称镜头。
 - 右侧 `E` 负责上车 / 下车，`JUMP` 在步行时跳跃、驾驶时作为手刹，`HIT / FIRE` 根据是否拔枪切换出拳或射击，`GUN` 拔枪 / 收枪。
-- 手机默认启用电影级画质、Bloom 与最高 2.25× 超采样，可在暂停菜单切到流畅模式；同时显示横屏视野提示、触控安全区和操作震动反馈。
+- 手机首次进入默认启用电影级画质、Bloom 与最高 2.25× 超采样；暂停菜单可依次切换电影级 / 均衡 / 流畅优先，并记住选择。
+- 进入游戏前 10 秒保持完整渲染分辨率；只有持续掉帧后才逐步降低 3D 渲染倍率，最低 0.88×，不会自动关闭 Bloom 或替换低模人物。
+- 支持多点同时推轮盘、转镜头和按动作键；切到后台、窗口失焦或暂停时自动释放所有触控状态。支持安全区、横屏提示、全屏/方向锁定尝试和可选震动反馈。
 
 ## 加载与国内访问
 
 - 启动时 HDR 和人物模型有 7–8 秒超时；加载失败会自动使用程序化天空或低模人物，不会卡死在加载页。
-- 城市数据会写入浏览器缓存；成功进入过游戏后，Service Worker 会缓存页面与资源，后续启动更快。
+- 加载页显示构建版本；30 秒超时会给出明确失败原因和重试按钮，核心脚本下载失败还有独立兜底。
+- 城市数据会写入浏览器缓存；Service Worker v4 会优先打开上次缓存的页面壳，并在后台更新，第二次启动和弱网重开明显更快。
 - 若手机在国内直接打开 `github.io` 长时间无响应，通常是 GitHub Pages 网络不稳定。代码仓库仍保留在 GitHub，建议额外部署到 Cloudflare Pages、腾讯 EdgeOne Pages 或国内对象存储/CDN，并绑定可访问的域名。
 
 ### Cloudflare Pages 镜像
@@ -78,6 +83,10 @@ npm run preview
 1. 在 Cloudflare Dashboard 进入 `Workers & Pages`，选择 `Create` → `Pages` → `Connect to Git`。
 2. 选择 `happli-sys/vice-horizon`，构建命令填 `npm run build`，输出目录填 `dist`，Node.js 版本选 22。
 3. 部署完成后会得到 `*.pages.dev` 地址；如需长期稳定访问，可绑定自己的域名。
+
+仓库还提供 `.github/workflows/deploy-cloudflare.yml` 手动镜像工作流。在 GitHub 仓库 Secrets 中添加 `CLOUDFLARE_API_TOKEN` 和 `CLOUDFLARE_ACCOUNT_ID` 后，运行 `Deploy VICE HORIZON mirror to Cloudflare Pages` 即可部署到根路径。未配置 Secrets 时工作流会安全跳过。`public/_headers` 已为带哈希的资源设置长期缓存，并让 `sw.js` 和首页保持可更新。
+
+Cloudflare 的 `pages.dev` 在国内也可能不稳定。若需要长期稳定的国内入口，应绑定自有域名，并评估腾讯 EdgeOne Pages 或国内对象存储 + CDN；部分国内 CDN 需要域名备案和实名认证。
 
 ## 姿势 / 镜头工作室
 
