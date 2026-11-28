@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#120d1f" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%230b0812'/%3E%3Cpath d='M13 15h12l7 23 8-23h11L38 51H24z' fill='%23ff4f87'/%3E%3C/svg%3E" />
+    <meta name="description" content="VICE HORIZON — 一个纯前端 Three.js 开放世界城市原型" />
+    <title>VICE HORIZON</title>
+  </head>
+  <body>
+    <div id="app">
+      <div id="game-shell" class="not-started" aria-label="VICE HORIZON 开放世界游戏">
+        <div id="scene-root"></div>
+
+        <header class="topbar" aria-live="polite">
+          <div class="location-chip">
+            <span class="location-mark"></span>
+            <div>
+              <b id="location-name">SOUTH BEACH</b>
+              <span id="district-line">VICE HORIZON · 18:42 · Ocean Drive</span>
+            </div>
+          </div>
+          <div class="top-actions">
+            <button class="icon-button" id="sound-button" type="button" aria-label="切换声音">SOUND</button>
+            <button class="icon-button" id="pose-button" type="button" aria-label="打开姿势与机位工作室">P 镜头</button>
+            <button class="icon-button" id="help-button" type="button" aria-label="打开帮助">H 帮助</button>
+          </div>
+        </header>
+
+        <aside class="objective" id="objective-card" data-state="steal">
+          <span class="eyebrow" id="objective-eyebrow">STREET HUSTLE</span>
+          <strong id="objective-title">城市在等你</strong>
+          <span id="objective-copy">沿着海岸线走，抢下第一辆车</span>
+          <span class="objective-distance" id="objective-distance">目标就在前方</span>
+          <div class="contract-strip" id="contract-strip" hidden>
+            <span class="contract-chip"><em>JOB</em><b id="contract-number">01</b></span>
+            <span class="contract-chip"><em>PAY</em><b id="contract-reward">$1,200</b></span>
+            <span class="contract-chip"><em>TIME</em><b id="contract-timer">1:05</b></span>
+            <span class="contract-chip"><em>STREAK</em><b id="contract-streak">x0</b></span>
+            <i class="contract-timer-fill" id="contract-timer-fill"></i>
+          </div>
+        </aside>
+
+        <aside class="status-stack">
+          <div class="player-badge"><span>MC</span><i></i></div>
+          <div class="meters">
+            <div class="meter-row"><span>HP</span><div class="meter"><i id="health-fill"></i></div></div>
+            <div class="meter-row"><span>AR</span><div class="meter armor"><i id="armor-fill"></i></div></div>
+          </div>
+        </aside>
+
+        <aside class="map-wrap" id="map-wrap" aria-label="小地图">
+          <canvas id="minimap" width="256" height="256"></canvas>
+          <div class="map-ring"></div>
+          <div class="compass n">N</div>
+          <div class="map-label"><b id="map-district">SOUTH BEACH</b><span id="map-street">OCEAN DRIVE</span></div>
+        </aside>
+
+        <section class="drive-hud" id="drive-hud" aria-live="polite">
+          <div class="radio-hud" id="radio-hud">
+            <span>VICE BEACH RADIO</span>
+            <b id="radio-station">WAVE 98.7</b>
+            <small id="radio-track">NEON COAST · AFTERGLOW</small>
+          </div>
+          <div class="speed-dial">
+            <svg viewBox="0 0 120 120" aria-hidden="true">
+              <circle class="dial-track" cx="60" cy="60" r="48"></circle>
+              <circle class="dial-fill" id="speed-ring" cx="60" cy="60" r="48"></circle>
+            </svg>
+            <div><b id="speed-value">0</b><span>MPH</span></div>
+          </div>
+          <div class="car-meta"><span id="car-label">STREET CAR</span><div class="car-condition" id="car-condition" role="progressbar" aria-label="车辆耐久" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100"><i id="car-health-fill"></i></div><i id="gear">N</i></div>
+        </section>
+
+        <section class="weapon-hud" id="weapon-hud" aria-live="polite">
+          <svg class="weapon-icon" viewBox="0 0 72 42" aria-hidden="true">
+            <path d="M7 11h37l8 5h13v8H47l-5 5H29l-4 10H13l5-18H7z" />
+            <path class="weapon-cut" d="M29 25h18v6H27z" />
+          </svg>
+          <div class="weapon-meta">
+            <span id="weapon-name">STINGER PISTOL</span>
+            <b><i id="ammo-clip">12</i><small>/ <span id="ammo-reserve">72</span></small></b>
+          </div>
+        </section>
+
+        <section class="wallet" id="wallet"><span>CASH</span><b>$25,480</b></section>
+
+        <div class="wanted" id="wanted" aria-label="通缉等级">
+          <span class="wanted-label">HEAT</span>
+          <div class="stars" id="stars"></div>
+        </div>
+
+        <div class="reticle" id="reticle"></div>
+        <div class="prompt" id="prompt"><kbd>E</kbd><span id="prompt-copy">夺取车辆</span></div>
+        <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
+        <div class="subtitle" id="subtitle"></div>
+        <div class="damage-vignette" id="damage-vignette"></div>
+        <div class="cinematic-bars" id="cinematic-bars"><i></i><i></i></div>
+
+        <div class="touch-ui" id="touch-ui">
+          <div class="touch-stick" id="touch-stick"><i id="touch-knob"></i></div>
+          <div class="touch-buttons">
+            <button id="touch-brake" type="button">BRAKE</button>
+            <button id="touch-fire" class="touch-fire" type="button">FIRE</button>
+            <button id="touch-action" type="button">E</button>
+          </div>
+        </div>
+
+        <div class="screen start-screen" id="start-screen">
+          <div class="sunset-orb"></div>
+          <div class="start-vignette"></div>
+          <div class="start-content">
+            <p class="start-kicker">A FRONTEND OPEN-WORLD EXPERIMENT</p>
+            <h1><span>VICE</span><span>HORIZON</span></h1>
+            <p class="start-sub">The city is loud. The streets are yours.</p>
+            <button id="start-button" class="primary-button" type="button"><span>进入城市</span><i>→</i></button>
+            <div class="start-controls">
+              <span><b>WASD</b> 移动 / 驾驶</span>
+              <span><b>鼠标 / 右键拖动</b> 视角</span>
+              <span><b>方向键</b> 上下左右环顾</span>
+              <span><b>E</b> 上车 / 下车</span>
+              <span><b>SPACE</b> 跳跃 / 手刹</span>
+              <span><b>V</b> 追尾 / 车内视角</span>
+              <span><b>1</b> 拔枪 / 收枪</span>
+              <span><b>F / 左键</b> 射击</span>
+              <span><b>Q</b> 近战攻击</span>
+              <span><b>C</b> 蹲伏 / 起身</span>
+              <span><b>X</b> 切换电台</span>
+              <span><b>P</b> 姿势 / 镜头工作室</span>
+            </div>
+          </div>
+          <div class="start-footer"><span>OPENSTREETMAP · CC0 PBR · BLENDER STUDIO</span><span>18:42 · 28°C</span></div>
+        </div>
+
+        <div class="screen pause-screen" id="pause-screen" hidden>
+          <div class="pause-panel">
+            <p class="eyebrow">VICE HORIZON</p>
+            <h2>暂停</h2>
+            <p class="pause-copy">城市还在等你。</p>
+            <button id="resume-button" class="primary-button" type="button"><span>继续探索</span><i>→</i></button>
+            <div class="pause-options">
+              <button class="ghost-button" id="quality-button" type="button">画质：电影级</button>
+              <button class="ghost-button" id="reset-button" type="button">回到出生点</button>
+            </div>
+            <div class="control-grid">
+              <span><b>W A S D</b><em>移动 / 驾驶</em></span>
+              <span><b>鼠标 / 右键拖动 / 方向键</b><em>自由环顾</em></span>
+              <span><b>E</b><em>抢车 / 下车</em></span>
+              <span><b>SPACE</b><em>跳跃 / 手刹</em></span>
+              <span><b>V</b><em>追尾 / 车内视角</em></span>
+              <span><b>SHIFT</b><em>冲刺</em></span>
+              <span><b>1</b><em>拔枪 / 收枪</em></span>
+              <span><b>F / 左键</b><em>射击 / 空手出拳</em></span>
+              <span><b>Q</b><em>近战攻击</em></span>
+              <span><b>C</b><em>蹲伏 / 起身</em></span>
+              <span><b>R</b><em>换弹</em></span>
+              <span><b>X</b><em>切换车载电台</em></span>
+              <span><b>P</b><em>姿势 / 镜头工作室</em></span>
+              <span><b>ESC</b><em>暂停</em></span>
+            </div>
+            <p class="asset-credit">South Beach 街区数据 © OpenStreetMap contributors · ODbL 1.0<br>PBR 材质 © Poly Haven · CC0 · 人物基础网格 © Blender Studio · CC0</p>
+          </div>
+        </div>
+
+        <section class="pose-studio" id="pose-studio" hidden aria-label="姿势与机位工作室">
+          <div class="pose-studio-head">
+            <div class="pose-studio-title">
+              <span>VICE HORIZON · DIRECTOR MODE</span>
+              <h2>POSE <i>/</i> CAMERA</h2>
+            </div>
+            <div class="pose-studio-actions">
+              <button type="button" class="pose-action" id="pose-reset">重置</button>
+              <button type="button" class="pose-action pose-action-primary" id="pose-shot">保存照片</button>
+              <button type="button" class="pose-action" id="pose-close">P 返回城市</button>
+            </div>
+          </div>
+
+          <div class="pose-studio-aside">
+            <div class="pose-panel-block">
+              <span class="pose-kicker">BASE POSE</span>
+              <div class="pose-presets" id="pose-presets"></div>
+              <p class="pose-current">当前姿态 <b id="pose-selected">自然</b></p>
+            </div>
+
+            <div class="pose-panel-block">
+              <span class="pose-kicker">CAMERA</span>
+              <label class="pose-slider" for="pose-azimuth">
+                <span>方位</span><output id="pose-azimuth-value">0°</output>
+                <input id="pose-azimuth" type="range" min="-180" max="180" step="1" value="0" />
+              </label>
+              <label class="pose-slider" for="pose-elevation">
+                <span>俯仰</span><output id="pose-elevation-value">9°</output>
+                <input id="pose-elevation" type="range" min="-22" max="58" step="1" value="9" />
+              </label>
+              <label class="pose-slider" for="pose-distance">
+                <span>距离</span><output id="pose-distance-value">4.2m</output>
+                <input id="pose-distance" type="range" min="2.2" max="8.5" step="0.05" value="4.15" />
+              </label>
+            </div>
+
+            <div class="pose-legend">
+              <span><i class="pose-dot pose-dot-arm"></i>拖动双手</span>
+              <span><i class="pose-dot pose-dot-leg"></i>拖动双脚</span>
+            </div>
+          </div>
+
+          <div class="pose-studio-hint">
+            <b>拖动发光关节</b><span>调整四肢</span>
+            <b>拖拽画面</b><span>环绕机位</span>
+            <b>滚轮</b><span>推拉镜头</span>
+          </div>
+
+          <div class="pose-framing" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+          <div class="pose-flash" id="pose-flash" aria-hidden="true"></div>
+        </section>
+
+        <div class="debug-stats" id="debug-stats" hidden></div>
+        <div class="loading" id="loading">
+          <div class="loading-logo">VH</div>
+          <div class="loading-bar"><i></i></div>
+          <span>GENERATING VICE HORIZON</span>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

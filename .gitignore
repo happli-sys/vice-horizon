@@ -1,0 +1,17 @@
+node_modules/
+dist/
+.DS_Store
+*.log
+
+# Local playtest captures and generated QA artifacts
+/*.png
+/*.jpg
+/*.jpeg
+/*.gif
+/*.webp
+/*.mp4
+/*-check/
+/animation-ual-frames/
+
+__pycache__/
+*.pyc

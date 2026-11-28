@@ -1,0 +1,4357 @@
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
+import { CinematicGradeShader } from '../render/CinematicGrade.js';
+import { createRealCity } from '../world/realCity.js';
+import { PoseStudio } from './PoseStudio.js';
+import { createVehicle, updateVehicleVisual, setVehicleDoorOpen, upgradeHeroVehicle, vehicleTypeForArea, VEHICLE_CONFIGS } from '../world/vehicles.js';
+import { createCharacter, createDetailedCharacter, animateCharacter, playCharacterAction, cancelCharacterAction, poseCharacterReach, preloadDetailedCharacters } from '../world/characters.js';
+import { createVehicleEffects } from '../world/effects.js';
+import { initBlobShadowSystem, releaseBlobShadows, updateBlobShadows } from '../world/shadows.js';
+import { MAT } from '../world/materials.js';
+import { AudioEngine } from '../ui/audio.js';
+import {
+  clamp,
+  damp,
+  dampAngle,
+  shortestAngle,
+  randRange,
+  choose,
+  mulberry32,
+  circleVsAABB,
+  circleVsPolygon,
+  circleVsOBB,
+  obbVsAABB,
+  obbVsPolygon,
+  obbVsOBB,
+  horizontalDirection,
+  formatMoney,
+  isMobileInput,
+  makeCanvas,
+  canvasTexture,
+  mergeDirectMeshes,
+} from '../utils.js';
+
+const CAR_COLORS = [0xa91f38, 0x1f5d78, 0xd8d3ca, 0x26364d, 0x8f3b2f, 0x3e6757, 0xb72e47, 0x202127, 0xc99538];
+const PLAYER_WALK_SPEED = 2.55;
+const PLAYER_RUN_SPEED = 9.6;
+
+// Courier loops use broad map coordinates and are snapped to the nearest OSM
+// traffic route at runtime, so contracts never point into a building.
+const CONTRACT_SPECS = [
+  {
+    title: 'CARDOZO 急件',
+    client: 'CARDOZO CONCIERGE',
+    pickup: [585, -72],
+    dropoff: [552, -322],
+    time: 76,
+    reward: 1250,
+  },
+  {
+    title: '霓虹中转',
+    client: 'WAVE 98.7',
+    pickup: [525, 352],
+    dropoff: [420, -88],
+    time: 72,
+    reward: 1450,
+  },
+  {
+    title: '南岬夜班',
+    client: 'SOUTH POINTE CLUB',
+    pickup: [396, -438],
+    dropoff: [596, -778],
+    time: 84,
+    reward: 1750,
+  },
+  {
+    title: '酒店环线',
+    client: 'THE BREAKWATER',
+    pickup: [642, 624],
+    dropoff: [520, 146],
+    time: 74,
+    reward: 1600,
+  },
+];
+const BURNT_VEHICLE_MATERIAL = new THREE.MeshStandardMaterial({ color: 0x171314, roughness: 0.96, metalness: 0.18 });
+
+function disposeVehicleGeometry(vehicle) {
+  const geometries = new Set();
+  vehicle?.traverse((child) => {
+    if (!child.isMesh || !child.geometry || child.geometry.userData?.shared) return;
+    geometries.add(child.geometry);
+  });
+  geometries.forEach((geometry) => geometry.dispose());
+}
+
+function smooth01(value) {
+  const t = clamp(value, 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+function sceneEnvironment(game, texture) {
+  game.scene.environment = texture;
+  game.scene.environmentIntensity = 0.78;
+}
+
+function samplePath(points, distance) {
+  let remaining = Math.max(0, distance);
+  for (let i = 1; i < points.length; i += 1) {
+    const a = points[i - 1];
+    const b = points[i];
+    const dx = b[0] - a[0];
+    const dz = b[1] - a[1];
+    const length = Math.hypot(dx, dz);
+    if (remaining <= length || i === points.length - 1) {
+      const t = length > 0 ? Math.min(1, remaining / length) : 0;
+      return {
+        x: a[0] + dx * t,
+        z: a[1] + dz * t,
+        yaw: Math.atan2(dx, dz),
+        dx: dx / (length || 1),
+        dz: dz / (length || 1),
+      };
+    }
+    remaining -= length;
+  }
+  const last = points[points.length - 1] ?? [0, 0];
+  return { x: last[0], z: last[1], yaw: 0, dx: 0, dz: 1 };
+}
+
+function closestPathProgress(points, x, z) {
+  let bestDistance = Infinity;
+  let bestProgress = 0;
+  let accumulated = 0;
+  for (let i = 1; i < points.length; i += 1) {
+    const a = points[i - 1];
+    const b = points[i];
+    const dx = b[0] - a[0];
+    const dz = b[1] - a[1];
+    const length = Math.hypot(dx, dz);
+    const t = length > 0 ? Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / (length * length))) : 0;
+    const px = a[0] + dx * t;
+    const pz = a[1] + dz * t;
+    const distance = (x - px) * (x - px) + (z - pz) * (z - pz);
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      bestProgress = accumulated + length * t;
+    }
+    accumulated += length;
+  }
+  return { progress: bestProgress, distance: Math.sqrt(bestDistance) };
+}
+
+function pathLength(points) {
+  let length = 0;
+  for (let i = 1; i < points.length; i += 1) {
+    length += Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1]);
+  }
+  return length;
+}
+
+export class Game {
+  constructor() {
+    this.scene = new THREE.Scene();
+    this.scene.fog = new THREE.FogExp2(0xb98682, 0.00208);
+    this.camera = new THREE.PerspectiveCamera(61, window.innerWidth / window.innerHeight, 0.25, 1800);
+    this.clock = new THREE.Clock();
+    this.elapsed = 0;
+    this.started = false;
+    this.paused = false;
+    this.mode = 'foot';
+    this.keys = {};
+    this.touch = { x: 0, y: 0, active: false, brake: false, lookId: null, lastX: 0, lastY: 0 };
+    this.playerCar = null;
+    this.vehicles = [];
+    this.pedestrians = [];
+    this.policeCars = [];
+    this.pickups = [];
+    this.footSpeed = 0;
+    this.vehicleSpeed = 0;
+    this.crouching = false;
+    this.meleeCooldown = 0;
+    this.meleeAlternate = false;
+    this.effects = null;
+    this.carjackState = null;
+    this.worldResetPending = false;
+    this.verticalVelocity = 0;
+    this.onGround = true;
+    this.cameraYaw = Math.PI;
+    this.cameraPitch = 0.16;
+    this.cameraTilt = 0;
+    this.cameraDistance = 6.15;
+    this.cameraMode = 'chase';
+    this.cameraTarget = new THREE.Vector3();
+    this.cameraShake = 0;
+    this.lastLookTime = 0;
+    this.pointerLook = { active: false, id: null, lastX: 0, lastY: 0 };
+    this.nearVehicle = null;
+    this.heat = 0;
+    this.heatTimer = 0;
+    this.policeRespondAt = 0;
+    this.policeActive = false;
+    this.intersectionReservations = new Map();
+    this.bustedTimer = 0;
+    this.damageFlash = 0;
+    this.cash = 25480;
+    this.health = 100;
+    this.armor = 72;
+    this.weapon = {
+      equipped: false,
+      name: 'STINGER PISTOL',
+      ammo: 12,
+      magazineSize: 12,
+      reserve: 72,
+      cooldown: 0,
+      reloading: 0,
+    };
+    this.lastPedDeathToast = -Infinity;
+    this.objectiveState = 'steal';
+    this.objectiveTarget = null;
+    this.objectiveCompleted = false;
+    this.contractIndex = 0;
+    this.contractTotalEarned = 0;
+    this.mission = {
+      phase: 'steal',
+      active: null,
+      nextIndex: 0,
+      deadline: 0,
+      remaining: 0,
+      phaseTimer: 0,
+      streak: 0,
+      lastResult: '',
+    };
+    this.isMobile = isMobileInput();
+    this.touchMode = this.isMobile;
+    this.debugMode = new URLSearchParams(window.location.search).has('debug');
+    this.perfFrames = 0;
+    this.perfTime = 0;
+    this.perfFrameSum = 0;
+    this.perfUpdateSum = 0;
+    this.perfRenderSum = 0;
+    const params = new URLSearchParams(window.location.search);
+    this.postDisabled = params.has('nopost');
+    this.quality = this.isMobile || this.postDisabled ? 'performance' : 'cinematic';
+    this.mapAccumulator = 0;
+    this.hudAccumulator = 0;
+    this.ambientAccumulator = 0;
+    this.audio = new AudioEngine();
+    this.rng = mulberry32(0x51c3a9);
+    this.temp = {
+      v1: new THREE.Vector3(),
+      v2: new THREE.Vector3(),
+      v3: new THREE.Vector3(),
+      forward: new THREE.Vector3(),
+      right: new THREE.Vector3(),
+    };
+    this.ui = {};
+    this.boundFrame = this.frame.bind(this);
+    this.player = null;
+    this.spawnCar = null;
+    this.objectiveMarker = null;
+    this.subtitleTimer = 0;
+    this.helpOpen = false;
+    this.cameraRay = new THREE.Ray();
+    this.cameraHitPoint = new THREE.Vector3();
+    this.cameraDirection = new THREE.Vector3();
+    this.lastRenderTime = 0;
+    this.lastFrameTime = 0;
+    this.targetFrameRate = 60;
+    this.renderScale = 1;
+    this.basePixelRatio = 1;
+    this.frameCostMs = 16.67;
+    this.lastResolutionAdjustAt = 0;
+    this.adaptiveFrameCount = 0;
+    this.waterEdgeX = 1010;
+    this.worldBounds = { minX: -965, maxX: 1010, minZ: -1410, maxZ: 1080 };
+    this.minimapBase = null;
+    this.minimapFocus = new THREE.Vector3();
+    this.walkingColliderIndex = null;
+    this.drivingColliderIndex = null;
+    this.poseStudio = null;
+    this.studioMode = false;
+  }
+
+  async boot() {
+    this.setupRenderer();
+    await this.createEnvironment();
+    this.setupPostProcessing();
+    this.setupUI();
+    await preloadDetailedCharacters();
+    await this.createWorld();
+    this.poseStudio = new PoseStudio(this);
+    this.setupInput();
+    this.setupTouchControls();
+    this.resize();
+    window.addEventListener('resize', () => this.resize());
+    window.__VICE_HORIZON__ = this;
+    this.clock.start();
+    this.renderer.setAnimationLoop(this.boundFrame);
+    requestAnimationFrame(() => {
+      document.getElementById('loading')?.classList.add('gone');
+    });
+  }
+
+  setupRenderer() {
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      powerPreference: 'high-performance',
+      alpha: false,
+    });
+    const pixelCap = new URLSearchParams(window.location.search).has('lowres') ? 1.45 : (this.isMobile ? 1.25 : 1.8);
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, pixelCap));
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.1;
+    this.renderer.domElement.setAttribute('aria-label', 'VICE HORIZON 3D 游戏画面');
+    this.renderer.domElement.tabIndex = 0;
+    this.renderer.info.autoReset = false;
+    document.getElementById('scene-root').appendChild(this.renderer.domElement);
+  }
+
+  async createEnvironment() {
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    pmrem.compileEquirectangularShader();
+    try {
+      const hdr = await new HDRLoader().loadAsync(`${import.meta.env.BASE_URL}assets/hdri/the_sky_is_on_fire_1k.hdr`);
+      hdr.mapping = THREE.EquirectangularReflectionMapping;
+      this.environmentTexture = pmrem.fromEquirectangular(hdr).texture;
+      hdr.dispose();
+      sceneEnvironment(this, this.environmentTexture);
+      pmrem.dispose();
+      return;
+    } catch (error) {
+      console.warn('HDR environment unavailable; using procedural fallback.', error);
+    }
+
+    const { canvas, ctx } = makeCanvas(1024, 512);
+    const sky = ctx.createLinearGradient(0, 0, 0, 512);
+    sky.addColorStop(0, '#241e53');
+    sky.addColorStop(0.24, '#704a80');
+    sky.addColorStop(0.46, '#e98479');
+    sky.addColorStop(0.55, '#ffc48f');
+    sky.addColorStop(0.58, '#e0b696');
+    sky.addColorStop(0.72, '#7d6a68');
+    sky.addColorStop(1, '#25242b');
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, 1024, 512);
+
+    const sun = ctx.createRadialGradient(240, 232, 2, 240, 232, 94);
+    sun.addColorStop(0, 'rgba(255,250,218,1)');
+    sun.addColorStop(0.12, 'rgba(255,226,155,0.98)');
+    sun.addColorStop(0.42, 'rgba(255,139,92,0.42)');
+    sun.addColorStop(1, 'rgba(255,105,78,0)');
+    ctx.fillStyle = sun;
+    ctx.fillRect(100, 90, 300, 300);
+
+    ctx.globalAlpha = 0.1;
+    ctx.fillStyle = '#fff0dc';
+    for (let i = 0; i < 26; i += 1) {
+      const y = 190 + (i % 6) * 18 + Math.sin(i * 2.3) * 8;
+      ctx.fillRect((i * 137) % 1024, y, 90 + (i % 4) * 65, 2 + (i % 3));
+    }
+    ctx.globalAlpha = 1;
+
+    const texture = canvasTexture(canvas);
+    texture.mapping = THREE.EquirectangularReflectionMapping;
+    this.environmentTexture = pmrem.fromEquirectangular(texture).texture;
+    sceneEnvironment(this, this.environmentTexture);
+    texture.dispose();
+    pmrem.dispose();
+  }
+
+  setupPostProcessing() {
+    this.composer = new EffectComposer(this.renderer);
+    this.renderPass = new RenderPass(this.scene, this.camera);
+    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.42, 0.68, 0.92);
+    this.cinematicGradePass = new ShaderPass(CinematicGradeShader);
+    this.cinematicGradePass.uniforms.resolution.value = new THREE.Vector2(window.innerWidth, window.innerHeight);
+    // The final pass performs ACES and sRGB itself, so no second fullscreen
+    // OutputPass is needed. toneMapped=false prevents Three from injecting a
+    // second automatic tone-mapping stage into the ShaderMaterial.
+    this.cinematicGradePass.material.toneMapped = false;
+    this.cinematicGradePass.material.defines = { SRGB_TRANSFER: '' };
+    this.composer.addPass(this.renderPass);
+    this.composer.addPass(this.bloomPass);
+    this.composer.addPass(this.cinematicGradePass);
+  }
+
+  async createWorld() {
+    initBlobShadowSystem(this.scene);
+    this.city = await createRealCity(this.scene, this.renderer);
+    this.effects = createVehicleEffects(this.scene);
+    this.waterEdgeX = this.city.waterEdgeX;
+    this.worldBounds = this.city.bounds;
+    this.createContracts();
+    this.walkingColliders = [...this.city.colliders, ...this.city.propColliders];
+    this.drivingColliders = [...this.city.colliders, ...this.city.vehicleColliders, ...this.city.propColliders];
+    this.walkingColliderIndex = this.buildColliderIndex(this.walkingColliders);
+    this.drivingColliderIndex = this.buildColliderIndex(this.drivingColliders);
+    this.cameraColliderIndex = this.buildBoxIndex(this.city.collisionBoxes, 96);
+    this.player = createDetailedCharacter({
+      isPlayer: true,
+      seed: 0.33,
+      skin: 0xc88d6c,
+      hair: 0x1c1617,
+      shirt: 0xf1e6d4,
+      jacket: 0x18171c,
+      pants: 0x263348,
+      height: 1.02,
+      style: 'player',
+      variant: 'player',
+      idleStyle: 'natural',
+    });
+    this.player.position.copy(this.city.spawn);
+    this.player.position.y = this.city.getGroundHeight(this.city.spawn.x, this.city.spawn.z);
+    this.player.rotation.y = this.city.spawnYaw;
+    this.scene.add(this.player);
+    this.cameraYaw = this.city.spawnYaw;
+
+    this.createVehicles();
+    this.createPedestrians();
+    this.createObjectiveMarker();
+    this.createCombatEffects();
+    this.createPickups();
+
+    this.camera.position.set(this.player.position.x, 4.4, this.player.position.z + 7);
+    this.cameraTarget.copy(this.player.position).add(new THREE.Vector3(0, 1.1, 0));
+    this.camera.lookAt(this.cameraTarget);
+
+    this.showSubtitle('<b>SOUTH BEACH · OCEAN DRIVE</b> · 18:42 · 气温 28°C', 5.5);
+
+    // The skyline is entirely static. Bake its high-resolution shadows once and
+    // use lightweight contact shadows for animated vehicles and pedestrians.
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
+    this.buildMinimapBase();
+  }
+
+  snapRoadPoint(x, z) {
+    let best = null;
+    let bestDistanceSq = Infinity;
+    for (const route of this.city.trafficRoutes ?? []) {
+      const points = route.points;
+      for (let i = 1; i < points.length; i += 1) {
+        const a = points[i - 1];
+        const b = points[i];
+        const dx = b[0] - a[0];
+        const dz = b[1] - a[1];
+        const lengthSq = dx * dx + dz * dz || 1;
+        const t = clamp(((x - a[0]) * dx + (z - a[1]) * dz) / lengthSq, 0, 1);
+        const px = a[0] + dx * t;
+        const pz = a[1] + dz * t;
+        const distanceSq = (x - px) ** 2 + (z - pz) ** 2;
+        if (distanceSq < bestDistanceSq) {
+          bestDistanceSq = distanceSq;
+          best = {
+            x: px,
+            z: pz,
+            y: this.city.getGroundHeight(px, pz),
+            road: route.name || 'OCEAN DRIVE',
+          };
+        }
+      }
+    }
+    return best ?? {
+      x,
+      z,
+      y: this.city.getGroundHeight(x, z),
+      road: this.city.nearestStreet(x, z),
+    };
+  }
+
+  createContracts() {
+    this.contractIndex = 0;
+    this.contracts = CONTRACT_SPECS.map((spec, index) => {
+      const pickup = this.snapRoadPoint(spec.pickup[0], spec.pickup[1]);
+      const dropoff = this.snapRoadPoint(spec.dropoff[0], spec.dropoff[1]);
+      return {
+        ...spec,
+        index,
+        pickup,
+        dropoff,
+        distance: Math.hypot(dropoff.x - pickup.x, dropoff.z - pickup.z),
+      };
+    });
+  }
+
+  buildColliderIndex(colliders, cellSize = 42) {
+    const cells = new Map();
+    for (const collider of colliders) {
+      const minCellX = Math.floor(collider.minX / cellSize);
+      const maxCellX = Math.floor(collider.maxX / cellSize);
+      const minCellZ = Math.floor(collider.minZ / cellSize);
+      const maxCellZ = Math.floor(collider.maxZ / cellSize);
+      for (let cx = minCellX; cx <= maxCellX; cx += 1) {
+        for (let cz = minCellZ; cz <= maxCellZ; cz += 1) {
+          const key = `${cx}:${cz}`;
+          if (!cells.has(key)) cells.set(key, []);
+          cells.get(key).push(collider);
+        }
+      }
+    }
+    return { cells, cellSize, stamp: 0 };
+  }
+
+  queryColliders(index, x, z, radius = 1.2) {
+    if (!index) return this.walkingColliders;
+    const cellSize = index.cellSize;
+    const minX = Math.floor((x - radius) / cellSize);
+    const maxX = Math.floor((x + radius) / cellSize);
+    const minZ = Math.floor((z - radius) / cellSize);
+    const maxZ = Math.floor((z + radius) / cellSize);
+    const stamp = ++index.stamp;
+    if (!this.colliderQueryResult) this.colliderQueryResult = [];
+    const result = this.colliderQueryResult;
+    result.length = 0;
+    for (let cx = minX; cx <= maxX; cx += 1) {
+      for (let cz = minZ; cz <= maxZ; cz += 1) {
+        const cell = index.cells.get(`${cx}:${cz}`);
+        if (!cell) continue;
+        for (const collider of cell) {
+          if (collider.__queryStamp === stamp) continue;
+          collider.__queryStamp = stamp;
+          result.push(collider);
+        }
+      }
+    }
+    return result;
+  }
+
+  buildBoxIndex(boxes, cellSize = 96) {
+    const cells = new Map();
+    for (const box of boxes) {
+      const minCellX = Math.floor(box.min.x / cellSize);
+      const maxCellX = Math.floor(box.max.x / cellSize);
+      const minCellZ = Math.floor(box.min.z / cellSize);
+      const maxCellZ = Math.floor(box.max.z / cellSize);
+      for (let cx = minCellX; cx <= maxCellX; cx += 1) {
+        for (let cz = minCellZ; cz <= maxCellZ; cz += 1) {
+          const key = `${cx}:${cz}`;
+          if (!cells.has(key)) cells.set(key, []);
+          cells.get(key).push(box);
+        }
+      }
+    }
+    return { cells, cellSize, stamp: 0 };
+  }
+
+  queryBoxIndex(index, minX, minZ, maxX, maxZ) {
+    if (!index) return this.city.collisionBoxes;
+    const cellSize = index.cellSize;
+    const minCellX = Math.floor(minX / cellSize);
+    const maxCellX = Math.floor(maxX / cellSize);
+    const minCellZ = Math.floor(minZ / cellSize);
+    const maxCellZ = Math.floor(maxZ / cellSize);
+    const stamp = ++index.stamp;
+    if (!this.cameraBoxQueryResult) this.cameraBoxQueryResult = [];
+    const result = this.cameraBoxQueryResult;
+    result.length = 0;
+    for (let cx = minCellX; cx <= maxCellX; cx += 1) {
+      for (let cz = minCellZ; cz <= maxCellZ; cz += 1) {
+        const cell = index.cells.get(`${cx}:${cz}`);
+        if (!cell) continue;
+        for (const box of cell) {
+          if (box.__cameraQueryStamp === stamp) continue;
+          box.__cameraQueryStamp = stamp;
+          result.push(box);
+        }
+      }
+    }
+    return result;
+  }
+
+  createVehicles() {
+    const spawn = this.city.spawnCar ?? { x: this.city.spawn.x, z: this.city.spawn.z, yaw: this.city.spawnYaw };
+    this.spawnCar = this.createCarAt('sedan', 0xb3253e, spawn.x, spawn.z, spawn.yaw);
+    this.spawnCar.userData.parked = true;
+    this.spawnCar.userData.traffic = false;
+
+    const spawnPoint = this.city.spawn;
+    // Curated curb vehicles make the two newly added classes discoverable
+    // immediately instead of relying on a low random traffic roll.
+    const curated = [
+      ['motorcycle', spawnPoint.x + 5.35, spawnPoint.z - 36, Math.PI],
+      ['truck', spawnPoint.x - 5.45, spawnPoint.z - 78, Math.PI],
+    ];
+    curated.forEach(([type, x, z, yaw]) => {
+      const vehicle = this.createCarAt(type, type === 'motorcycle' ? 0xd24457 : 0xe5e0d5, x, z, yaw);
+      vehicle.userData.parked = true;
+      vehicle.userData.traffic = false;
+    });
+    // Three hand-authored street heroes sit on the opening Ocean Drive block,
+    // where the player can inspect them before the first contract.
+    const heroSpecs = [
+      ['convertible', 0x8fd6c5, spawnPoint.x + 7.5, spawnPoint.z - 42, Math.PI, 'convertible', 'MARISOL 59'],
+      ['muscle', 0x721f31, spawnPoint.x - 7.8, spawnPoint.z - 102, Math.PI, 'muscle', 'NIGHTFIRE S'],
+      ['sports', 0xe3ad3c, spawnPoint.x + 7.7, spawnPoint.z - 142, Math.PI, 'sports', 'VICE GT'],
+    ];
+    for (const [type, color, x, z, yaw, style, label] of heroSpecs) {
+      const car = this.createCarAt(type, color, x, z, yaw, false, { hero: style, label });
+      car.userData.parked = true;
+      car.userData.traffic = false;
+      car.userData.vehicle.speed = 0;
+      car.userData.hero = true;
+    }
+
+    const lotSpots = [...this.city.parkingSpots]
+      .sort((a, b) => Math.hypot(a.x - spawnPoint.x, a.z - spawnPoint.z) - Math.hypot(b.x - spawnPoint.x, b.z - spawnPoint.z))
+      .slice(0, 30);
+    lotSpots.forEach((spot, i) => {
+      const types = ['motorcycle', 'sedan', 'compact', 'truck', 'suv', 'sports', 'muscle', 'taxi', 'van', 'sedan', 'motorcycle', 'compact'];
+      const type = types[(i + Math.floor(this.rng() * types.length)) % types.length];
+      const car = this.createCarAt(type, choose(this.rng, CAR_COLORS), spot.x, spot.z, spot.yaw);
+      car.userData.parked = true;
+      car.userData.traffic = false;
+      car.userData.vehicle.speed = 0;
+      car.userData.parkingLot = true;
+      car.userData.index = i;
+    });
+
+    const trafficRoutes = [...(this.city.trafficRoutes ?? [])].sort((a, b) => {
+      const da = closestPathProgress(a.points, spawnPoint.x, spawnPoint.z).distance;
+      const db = closestPathProgress(b.points, spawnPoint.x, spawnPoint.z).distance;
+      return da - db;
+    });
+    for (let i = 0; i < 56 && trafficRoutes.length; i += 1) {
+      const source = trafficRoutes[i % trafficRoutes.length];
+      const points = i % 2 === 0 ? source.points : [...source.points].reverse();
+      const length = pathLength(points);
+      let progress = randRange(this.rng, 5, Math.max(6, length - 5));
+      const sample = samplePath(points, progress);
+      const nx = Math.cos(sample.yaw);
+      const nz = -Math.sin(sample.yaw);
+      const laneOffset = i % 4 < 2 ? 2.25 : -2.25;
+      const x = sample.x - nx * laneOffset;
+      const z = sample.z - nz * laneOffset;
+      const type = i % 21 === 7
+        ? 'motorcycle'
+        : i % 17 === 11
+          ? 'truck'
+          : vehicleTypeForArea(x, z, this.rng);
+      const car = this.createCarAt(type, choose(this.rng, CAR_COLORS), x, z, sample.yaw, true);
+      car.userData.traffic = true;
+      car.userData.parked = false;
+      car.userData.route = {
+        path: points,
+        length,
+        progress,
+        direction: 1,
+        laneOffset,
+        speed: 7 + this.rng() * 6,
+        currentSpeed: 7 + this.rng() * 6,
+      };
+      car.userData.vehicle.speed = car.userData.route.speed;
+    }
+
+    const policeA = this.city.spawnCar ?? { x: this.city.spawn.x, z: this.city.spawn.z };
+    for (let i = 0; i < 3; i += 1) {
+      const car = this.createCarAt('police', 0xe9edf2, policeA.x + (i ? 8 : -8), policeA.z - 95 - i * 32, Math.PI, true);
+      car.userData.traffic = true;
+      car.userData.police = true;
+      car.userData.vehicle.speed = 8;
+      this.policeCars.push(car);
+    }
+  }
+
+  createCarAt(type, color, x, z, yaw, driver = false, options = {}) {
+    const car = createVehicle(type, {
+      color,
+      driver,
+      driverVariant: Math.floor(this.rng() * 6),
+    });
+    car.position.set(x, this.city.getGroundHeight(x, z), z);
+    car.rotation.y = yaw;
+    car.userData.vehicle.speed = 0;
+    car.userData.vehicle.occupied = false;
+    if (options.label) car.userData.vehicle.label = options.label;
+    if (options.hero) upgradeHeroVehicle(car, options.hero);
+    this.scene.add(car);
+    this.vehicles.push(car);
+    return car;
+  }
+
+  createPedestrians() {
+    const routes = this.city.pedestrianRoutes ?? [];
+    if (routes.length) {
+      const sortedRoutes = routes.map((route) => {
+        const closest = closestPathProgress(route.points, this.city.spawn.x, this.city.spawn.z);
+        return { route, closest };
+      }).sort((a, b) => a.closest.distance - b.closest.distance);
+      for (let i = 0; i < 118; i += 1) {
+        const source = i < 40
+          ? sortedRoutes[i % Math.min(8, sortedRoutes.length)]
+          : sortedRoutes[i % sortedRoutes.length];
+        const route = source.route;
+        const length = pathLength(route.points);
+        const progress = i < 28
+          ? clamp(source.closest.progress + randRange(this.rng, -32, 32), 1, length - 1)
+          : randRange(this.rng, 3, Math.max(4, length - 3));
+        const direction = this.rng() > 0.5 ? 1 : -1;
+        const sample = samplePath(route.points, progress);
+        const npc = createDetailedCharacter({
+          seed: this.rng(),
+          height: 0.93 + this.rng() * 0.1,
+        });
+        npc.position.set(sample.x + randRange(this.rng, -0.7, 0.7), this.city.getGroundHeight(sample.x, sample.z), sample.z + randRange(this.rng, -0.7, 0.7));
+        npc.rotation.y = sample.yaw + (direction < 0 ? Math.PI : 0);
+        npc.userData.route = { path: route.points, length, progress, direction };
+        npc.userData.walkSpeed = 0.9 + this.rng() * 0.68;
+        npc.userData.phase = this.rng() * 10;
+        npc.userData.health = 100;
+        npc.userData.dead = false;
+        this.scene.add(npc);
+        this.pedestrians.push(npc);
+      }
+      const streetCrowd = [
+        [this.city.spawn.x + 8.4, this.city.spawn.z - 12, -1],
+        [this.city.spawn.x + 8.1, this.city.spawn.z - 30, 1],
+        [this.city.spawn.x - 7.9, this.city.spawn.z - 19, -1],
+        [this.city.spawn.x - 8.4, this.city.spawn.z - 42, 1],
+        [this.city.spawn.x + 8.6, this.city.spawn.z - 53, -1],
+        [this.city.spawn.x - 9.6, this.city.spawn.z - 68, 1],
+        [this.city.spawn.x + 10.2, this.city.spawn.z - 83, -1],
+        [this.city.spawn.x - 7.4, this.city.spawn.z - 106, 1],
+        [this.city.spawn.x + 8.8, this.city.spawn.z - 127, -1],
+        [this.city.spawn.x - 8.8, this.city.spawn.z - 151, 1],
+        [this.city.spawn.x + 7.6, this.city.spawn.z - 176, -1],
+        [this.city.spawn.x - 9.2, this.city.spawn.z - 203, 1],
+        [this.city.spawn.x + 9.4, this.city.spawn.z - 231, -1],
+        [this.city.spawn.x - 7.7, this.city.spawn.z - 258, 1],
+        [this.city.spawn.x + 8.2, this.city.spawn.z - 286, -1],
+        [this.city.spawn.x + 11.2, this.city.spawn.z - 56, -1],
+        [this.city.spawn.x - 11.0, this.city.spawn.z - 92, 1],
+        [this.city.spawn.x + 10.4, this.city.spawn.z - 164, -1],
+      ];
+      streetCrowd.forEach(([x, z, direction], index) => {
+        const sideOffset = Math.sign(x - this.city.spawn.x) || 1;
+        x = this.city.spawn.x + sideOffset * (10.7 + (index % 3) * 0.38);
+        const path = [[x, this.city.spawn.z + 35], [x, this.city.spawn.z - 120]];
+        const stationary = index % 4 === 3;
+        const npc = createDetailedCharacter({
+          seed: 0.12 + index * 0.19,
+          height: 0.94 + (index % 3) * 0.035,
+          idleStyle: stationary ? (index % 2 ? 'phone' : 'lookout') : 'natural',
+        });
+        npc.position.set(x, this.city.getGroundHeight(x, z), z);
+        npc.rotation.y = direction > 0 ? Math.PI : 0;
+        if (!stationary) {
+          npc.userData.route = {
+            path,
+            length: pathLength(path),
+            progress: this.city.spawn.z + 35 - z,
+            direction,
+          };
+          npc.userData.walkSpeed = 0.85 + index * 0.075;
+        }
+        npc.userData.phase = index * 1.7;
+        npc.userData.health = 100;
+        npc.userData.dead = false;
+        npc.userData.behavior = {
+          pauseTimer: stationary ? 999 : 0,
+          nextPauseAt: this.elapsed + 5 + index * 1.4,
+          scanPhase: index * 1.6,
+        };
+        this.scene.add(npc);
+        this.pedestrians.push(npc);
+      });
+      return;
+    }
+
+    const walkable = this.city.blocks.filter((block) => !block.park);
+    for (let i = 0; i < 26; i += 1) {
+      const block = walkable[Math.floor(this.rng() * walkable.length)];
+      const cx = (block.minX + block.maxX) / 2;
+      const cz = (block.minZ + block.maxZ) / 2;
+      const half = 34;
+      const points = [
+        new THREE.Vector3(cx - half, 0, cz - half),
+        new THREE.Vector3(cx + half, 0, cz - half),
+        new THREE.Vector3(cx + half, 0, cz + half),
+        new THREE.Vector3(cx - half, 0, cz + half),
+      ];
+      const npc = createDetailedCharacter({ seed: this.rng(), height: 0.94 + this.rng() * 0.12 });
+      const start = Math.floor(this.rng() * 4);
+      const point = points[start];
+      npc.position.set(point.x + randRange(this.rng, -1.5, 1.5), 0.25, point.z + randRange(this.rng, -1.5, 1.5));
+      npc.rotation.y = this.rng() * Math.PI * 2;
+      npc.userData.route = { points, index: (start + 1) % 4 };
+      npc.userData.walkSpeed = 0.9 + this.rng() * 0.75;
+      npc.userData.phase = this.rng() * 10;
+      this.scene.add(npc);
+      this.pedestrians.push(npc);
+    }
+  }
+
+  createObjectiveMarker() {
+    const group = new THREE.Group();
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0xffc85a,
+      transparent: true,
+      opacity: 0.88,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const beamMat = new THREE.MeshBasicMaterial({
+      color: 0xffb93d,
+      transparent: true,
+      opacity: 0.07,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(1.26, 0.045, 8, 42), ringMat);
+    ring.rotation.x = Math.PI / 2;
+    ring.position.y = 0.23;
+    // A slim locator beam reads as guidance without washing out the vehicle
+    // underneath it like the previous wide additive cone.
+    const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.24, 3.0, 12, 1, true), beamMat);
+    beam.position.y = 1.55;
+    const diamond = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.28, 0),
+      new THREE.MeshStandardMaterial({ color: 0xffcf75, emissive: 0xff9d32, emissiveIntensity: 3 }),
+    );
+    diamond.position.y = 3.12;
+    group.add(ring, beam, diamond);
+    group.userData = { ring, beam, diamond };
+    this.scene.add(group);
+    this.objectiveMarker = group;
+    this.setObjectiveState('steal');
+  }
+
+  createCombatEffects() {
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(6), 3));
+    const material = new THREE.LineBasicMaterial({
+      color: 0xffd78a,
+      transparent: true,
+      opacity: 0.82,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.tracer = new THREE.Line(geometry, material);
+    this.tracer.frustumCulled = false;
+    this.tracer.visible = false;
+    this.tracerTimer = 0;
+    this.muzzleFlashTimer = 0;
+    this.scene.add(this.tracer);
+  }
+
+  createPickups() {
+    const pickupMaterial = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.46,
+      metalness: 0.18,
+    });
+    const ringColors = { health: 0x58efb4, armor: 0x61b9ff, ammo: 0xffc85a };
+    const spawn = this.city.spawn;
+    const definitions = [
+      ['ammo', spawn.x + 5.2, spawn.z - 8],
+      ['health', spawn.x - 7.5, spawn.z - 25],
+      ['armor', spawn.x + 8.5, spawn.z - 43],
+      ['ammo', spawn.x - 4.5, spawn.z - 67],
+      ['health', spawn.x + 11, spawn.z - 96],
+      ['armor', spawn.x - 10, spawn.z - 132],
+    ];
+    for (const [type, x, z] of definitions) {
+      const group = new THREE.Group();
+      const visual = new THREE.Group();
+      const add = (geometry, color, position, rotation = null) => {
+        const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color, roughness: 0.5 }));
+        mesh.position.set(position[0], position[1], position[2]);
+        if (rotation) mesh.rotation.set(rotation[0], rotation[1], rotation[2]);
+        visual.add(mesh);
+      };
+      if (type === 'health') {
+        add(new THREE.BoxGeometry(0.42, 0.24, 0.3), 0xf1eee7, [0, 0, 0]);
+        add(new THREE.BoxGeometry(0.22, 0.035, 0.04), 0xe33b50, [0, 0.13, 0]);
+        add(new THREE.BoxGeometry(0.055, 0.035, 0.24), 0xe33b50, [0, 0.13, 0]);
+      } else if (type === 'armor') {
+        add(new THREE.BoxGeometry(0.36, 0.4, 0.16), 0x315e83, [0, 0, 0]);
+        add(new THREE.BoxGeometry(0.52, 0.12, 0.18), 0x3f7ca8, [0, 0.14, 0]);
+        add(new THREE.BoxGeometry(0.28, 0.06, 0.18), 0x82bde0, [0, -0.12, 0]);
+      } else {
+        add(new THREE.BoxGeometry(0.42, 0.24, 0.3), 0x576348, [0, 0, 0]);
+        for (let i = -1; i <= 1; i += 1) {
+          add(new THREE.CylinderGeometry(0.025, 0.025, 0.24, 8), 0xe6b951, [i * 0.09, 0.15, 0], [Math.PI / 2, 0, 0]);
+        }
+      }
+      mergeDirectMeshes(visual, { vertexColors: true, material: pickupMaterial });
+      group.add(visual);
+      const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(0.42, 0.018, 6, 28),
+        new THREE.MeshBasicMaterial({
+          color: ringColors[type],
+          transparent: true,
+          opacity: 0.7,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        }),
+      );
+      ring.rotation.x = Math.PI / 2;
+      ring.position.y = -0.28;
+      ring.userData.noMerge = true;
+      group.add(ring);
+      const ground = this.city.getGroundHeight(x, z);
+      group.position.set(x, ground + 0.62, z);
+      group.userData.pickup = { type, baseY: ground + 0.62, active: true, respawnAt: 0, visual, ring };
+      this.scene.add(group);
+      this.pickups.push(group);
+    }
+  }
+
+  updatePickups(dt) {
+    const player = this.player;
+    for (const pickup of this.pickups) {
+      const data = pickup.userData.pickup;
+      if (!data.active) {
+        if (this.elapsed >= data.respawnAt) {
+          data.active = true;
+          pickup.visible = true;
+        } else {
+          continue;
+        }
+      }
+      pickup.position.y = data.baseY + Math.sin(this.elapsed * 2.2 + pickup.position.x * 0.07) * 0.075;
+      data.visual.rotation.y += dt * 1.25;
+      data.ring.rotation.z -= dt * 0.65;
+      if (this.mode !== 'foot') continue;
+      const dx = player.position.x - pickup.position.x;
+      const dz = player.position.z - pickup.position.z;
+      if (dx * dx + dz * dz > 1.45 * 1.45) continue;
+      if (data.type === 'health') {
+        this.health = clamp(this.health + 35, 0, 100);
+        this.toast('<b>医疗包</b> · 生命值 +35');
+      } else if (data.type === 'armor') {
+        this.armor = clamp(this.armor + 35, 0, 100);
+        this.toast('<b>防弹衣</b> · 护甲 +35');
+      } else {
+        this.weapon.reserve = Math.min(999, this.weapon.reserve + 24);
+        this.toast('<b>弹药箱</b> · 备弹 +24');
+      }
+      this.updateHud();
+      this.updateWeaponHud();
+      this.audio.tone(560, 0.08, 'triangle', 0.025);
+      data.active = false;
+      data.respawnAt = this.elapsed + 32;
+      pickup.visible = false;
+    }
+  }
+
+  updateWeaponHud() {
+    const weapon = this.weapon;
+    this.ui['weapon-name'].textContent = weapon.name;
+    this.ui['ammo-clip'].textContent = String(weapon.ammo);
+    this.ui['ammo-reserve'].textContent = String(weapon.reserve);
+    this.ui['weapon-hud'].classList.toggle('reloading', weapon.reloading > 0);
+  }
+
+  setWeaponEquipped(equipped) {
+    if (equipped && this.mode === 'vehicle') {
+      this.toast('先下车再拔枪');
+      return;
+    }
+    this.weapon.equipped = Boolean(equipped);
+    if (!this.weapon.equipped) {
+      this.weapon.reloading = 0;
+      cancelCharacterAction(this.player, 0.08);
+    }
+    const rig = this.player?.userData.rig;
+    if (rig?.weapon) rig.weapon.group.visible = this.weapon.equipped;
+    this.ui['weapon-hud'].classList.toggle('visible', this.weapon.equipped && this.mode === 'foot');
+    this.ui.reticle.classList.toggle('armed', this.weapon.equipped && this.mode === 'foot');
+    this.ui['touch-fire'].classList.toggle('visible', this.weapon.equipped && this.mode === 'foot' && this.isMobile);
+    this.updateWeaponHud();
+    this.audio.tone(this.weapon.equipped ? 440 : 220, 0.06, 'triangle', 0.025);
+  }
+
+  toggleWeapon() {
+    if (!this.started || this.paused) return;
+    this.setWeaponEquipped(!this.weapon.equipped);
+    if (this.weapon.equipped) this.toast('<b>STINGER PISTOL</b> · 已拔枪');
+  }
+
+  jump() {
+    if (!this.started || this.paused || this.mode !== 'foot' || this.carjackState || !this.onGround) return;
+    this.crouching = false;
+    this.verticalVelocity = 6.2;
+    this.onGround = false;
+  }
+
+  toggleCrouch() {
+    if (!this.started || this.paused || this.mode !== 'foot' || this.carjackState) return;
+    this.crouching = !this.crouching;
+    this.audio.tone(this.crouching ? 190 : 260, 0.055, 'triangle', 0.018);
+    this.toast(this.crouching ? '<b>潜行</b> · 蹲伏移动' : '<b>起身</b> · 恢复正常移动');
+  }
+
+  melee() {
+    if (!this.started || this.paused || this.mode !== 'foot' || this.carjackState || this.meleeCooldown > 0) return;
+    this.meleeCooldown = 0.44;
+    this.meleeAlternate = !this.meleeAlternate;
+    const action = this.meleeAlternate ? 'PunchJab' : 'PunchCross';
+    playCharacterAction(this.player, action, { fade: 0.035, timeScale: this.crouching ? 1.08 : 1.24 });
+    this.cameraShake = Math.max(this.cameraShake, 0.028);
+    this.player.rotation.y = this.cameraYaw;
+
+    const forwardX = Math.sin(this.player.rotation.y);
+    const forwardZ = Math.cos(this.player.rotation.y);
+    let target = null;
+    let bestScore = -Infinity;
+    for (const npc of this.pedestrians) {
+      if (!npc.visible || npc.userData.dead || npc.userData.removed) continue;
+      const dx = npc.position.x - this.player.position.x;
+      const dz = npc.position.z - this.player.position.z;
+      const distance = Math.hypot(dx, dz);
+      if (distance > 1.95 || distance < 0.01) continue;
+      const facing = (dx * forwardX + dz * forwardZ) / distance;
+      if (facing < 0.24) continue;
+      const score = facing * 2.2 - distance * 0.45;
+      if (score > bestScore) {
+        bestScore = score;
+        target = npc;
+      }
+    }
+
+    if (target) {
+      const impulse = new THREE.Vector3(target.position.x - this.player.position.x, 0, target.position.z - this.player.position.z)
+        .normalize()
+        .multiplyScalar(this.crouching ? 1.8 : 3.1);
+      this.effects?.emitImpact(new THREE.Vector3(target.position.x, target.position.y + 1.15, target.position.z), impulse.clone().negate(), 0xd08072, 7);
+      this.damagePedestrian(target, target.userData.health <= 65 ? 90 : 48, 'melee', impulse);
+      this.cameraShake = Math.max(this.cameraShake, 0.065);
+      if (this.heat < 1) this.setWanted(1);
+    }
+    this.audio.punch(Boolean(target));
+  }
+
+  damageVehicle(car, amount, source = 'impact', point = null) {
+    const data = car?.userData?.vehicle;
+    if (!data || data.destroyed || amount <= 0) return;
+    if (source === 'impact') {
+      // Collision durability is event-based: 15 hard hits for ordinary cars,
+      // 30 for the hauler and 10 for the motorcycle. High-speed impacts still
+      // produce stronger particles, shake and knockback without one-shotting.
+      data.collisionHits = (data.collisionHits ?? 0) + 1;
+      const limit = data.collisionLimit ?? 15;
+      data.health = clamp(data.health - 100 / limit, 0, 100);
+      if (car === this.playerCar && this.elapsed - (data.lastImpactToastAt ?? -Infinity) > 0.55) {
+        data.lastImpactToastAt = this.elapsed;
+        this.toast(`撞击 · 车况 ${Math.round(data.health)}% · ${Math.min(data.collisionHits, limit)}/${limit}`);
+      }
+    } else {
+      data.health = clamp(data.health - amount, 0, 100);
+    }
+    if (point && amount > 2.5) {
+      this.effects?.emitImpact(point, source === 'gun' ? this.cameraDirection.clone().negate() : null, 0xffbd6a, source === 'gun' ? 5 : 10);
+    }
+    if (data.health < 58 && this.elapsed >= (data.nextSmokeAt ?? 0)) {
+      const smokePoint = new THREE.Vector3(car.position.x, car.position.y + 0.72, car.position.z);
+      this.effects?.emitSmoke(smokePoint, 0.8, 1);
+      data.nextSmokeAt = this.elapsed + 0.34;
+    }
+    if (data.health <= 0 && !data.burning) {
+      data.burning = true;
+      data.burnTimer = 2.9;
+      data.nextBurnEffect = 0;
+      data.speed = 0;
+      if (data.driver) data.driver.visible = false;
+      this.audio.tone(86, 0.18, 'sawtooth', 0.035);
+      if (car === this.playerCar) {
+        this.showSubtitle('<b>车辆起火</b> · 立刻按 E 下车！', 2.2);
+        this.toast('<b>警告</b> · 引擎失效，车辆即将爆炸');
+      }
+    }
+  }
+
+  updateVehicleDamage(dt) {
+    if (!this.effects) return;
+    const focus = this.mode === 'vehicle' && this.playerCar ? this.playerCar.position : this.player.position;
+    for (const car of this.vehicles) {
+      const data = car.userData.vehicle;
+      if (!data) continue;
+      const nearFocus = car === this.playerCar || car.position.distanceToSquared(focus) < 145 * 145;
+      if (data.destroyed) {
+        if (!nearFocus) continue;
+        if (this.elapsed < (data.wreckSmokeUntil ?? 0) && this.elapsed >= (data.nextWreckSmokeAt ?? 0)) {
+          const smokeScale = car === this.playerCar ? 1.0 : 0.78;
+          this.effects.emitSmoke(this.temp.v3.set(car.position.x, car.position.y + 0.52, car.position.z), smokeScale, 1);
+          data.nextWreckSmokeAt = this.elapsed + 0.4;
+        }
+        continue;
+      }
+      if (!nearFocus) continue;
+      if (data.burning) {
+        data.burnTimer -= dt;
+        data.nextBurnEffect = (data.nextBurnEffect ?? 0) - dt;
+        if (data.nextBurnEffect <= 0) {
+          this.effects.emitBurning(this.temp.v3.set(car.position.x, car.position.y + 0.55, car.position.z), car === this.playerCar ? 1.15 : 1);
+          data.nextBurnEffect = 0.055;
+        }
+        data.bodyRoot.rotation.z += Math.sin(this.elapsed * 31 + car.position.x) * 0.0016;
+        if (data.burnTimer <= 0) this.explodeVehicle(car);
+      } else if (data.health < 48 && this.elapsed >= (data.nextSmokeAt ?? 0)) {
+        this.effects.emitSmoke(this.temp.v3.set(car.position.x, car.position.y + 0.72, car.position.z), 0.72, 1);
+        data.nextSmokeAt = this.elapsed + 0.4;
+      }
+    }
+  }
+
+  explodeVehicle(car) {
+    const data = car.userData.vehicle;
+    if (!data || data.destroyed) return;
+    data.destroyed = true;
+    data.burning = false;
+    data.health = 0;
+    data.speed = 0;
+    data.chasing = false;
+    car.userData.traffic = false;
+    car.userData.route = null;
+    if (data.driver) data.driver.visible = false;
+    if (data.emergencyLights) {
+      data.emergencyLights.red.material.emissiveIntensity = 0;
+      data.emergencyLights.blue.material.emissiveIntensity = 0;
+    }
+    const ground = this.city.getGroundHeight(car.position.x, car.position.z);
+    const origin = car.position.clone();
+    this.effects?.explosion(origin, ground);
+    this.audio.explosion();
+    this.cameraShake = Math.max(this.cameraShake, 1.15);
+    this.damageFlash = Math.max(this.damageFlash, 0.9);
+    data.bodyRoot.rotation.z += (Math.random() - 0.5) * 0.16;
+    data.bodyRoot.rotation.x += (Math.random() - 0.5) * 0.08;
+    data.bodyRoot.position.y -= 0.12;
+    data.bodyRoot.scale.y *= 0.9;
+    data.bodyRoot.traverse((child) => {
+      if (!child.isMesh) return;
+      const material = Array.isArray(child.material) ? child.material[0] : child.material;
+      if (material?.transparent) child.visible = false;
+      else child.material = BURNT_VEHICLE_MATERIAL;
+    });
+    data.wreckSmokeUntil = this.elapsed + 16;
+    data.nextWreckSmokeAt = this.elapsed;
+
+    const damageOrigin = origin.clone();
+    for (const npc of this.pedestrians) {
+      if (!npc.visible || npc.userData.dead || npc.userData.removed) continue;
+      const dx = npc.position.x - damageOrigin.x;
+      const dz = npc.position.z - damageOrigin.z;
+      const distance = Math.hypot(dx, dz);
+      if (distance > 8.5) continue;
+      const impulse = new THREE.Vector3(dx, 0, dz).normalize().multiplyScalar(8 - distance * 0.45);
+      this.damagePedestrian(npc, 280 - distance * 12, 'explosion', impulse);
+    }
+
+    for (const other of this.vehicles) {
+      if (other === car || other.userData.vehicle.destroyed) continue;
+      const dx = other.position.x - damageOrigin.x;
+      const dz = other.position.z - damageOrigin.z;
+      const distance = Math.hypot(dx, dz);
+      if (distance > 10.5) continue;
+      const impactPoint = new THREE.Vector3(
+        other.position.x,
+        other.position.y + 0.7,
+        other.position.z,
+      );
+      this.damageVehicle(other, (1 - distance / 10.5) * 120, 'explosion', impactPoint);
+    }
+
+    const playerPoint = this.mode === 'vehicle' && this.playerCar ? this.playerCar.position : this.player.position;
+    const playerDistance = playerPoint.distanceTo(damageOrigin);
+    if (playerDistance < 14) {
+      this.health = clamp(this.health - (1 - playerDistance / 14) * 88, 0, 100);
+      this.cameraShake = Math.max(this.cameraShake, 1.5);
+      this.damageFlash = 1;
+      if (this.health <= 0) {
+        this.respawn('WASTED');
+        return;
+      }
+      if (car === this.playerCar) {
+        this.exitVehicle();
+        this.showSubtitle('<b>车辆报废</b> · 下次记得早点跳车。', 2.8);
+      }
+    }
+    if (car === this.spawnCar && this.objectiveState === 'steal') this.setObjectiveState('steal');
+  }
+
+  startReload() {
+    const weapon = this.weapon;
+    if (!this.started || this.paused || this.mode !== 'foot' || !weapon.equipped) return;
+    if (weapon.reloading > 0 || weapon.ammo >= weapon.magazineSize || weapon.reserve <= 0) return;
+    const duration = playCharacterAction(this.player, 'Reload', { fade: 0.1, timeScale: 1.2 });
+    weapon.reloading = duration || 1.05;
+    this.updateWeaponHud();
+    this.audio.tone(170, 0.08, 'square', 0.02);
+  }
+
+  updateWeapon(dt) {
+    const weapon = this.weapon;
+    weapon.cooldown = Math.max(0, weapon.cooldown - dt);
+    if (weapon.reloading > 0) {
+      weapon.reloading -= dt;
+      if (weapon.reloading <= 0) {
+        weapon.reloading = 0;
+        const load = Math.min(weapon.magazineSize - weapon.ammo, weapon.reserve);
+        weapon.ammo += load;
+        weapon.reserve -= load;
+        this.updateWeaponHud();
+        this.audio.tone(320, 0.06, 'triangle', 0.02);
+      }
+    }
+    const rig = this.player?.userData.rig;
+    if (rig?.weapon?.flash) {
+      this.muzzleFlashTimer = Math.max(0, this.muzzleFlashTimer - dt);
+      rig.weapon.flash.visible = this.muzzleFlashTimer > 0;
+    }
+    if (this.tracerTimer > 0) {
+      this.tracerTimer -= dt;
+      if (this.tracerTimer <= 0) this.tracer.visible = false;
+    }
+  }
+
+  findShootTarget(origin, direction, maxDistance = 58) {
+    let best = null;
+    let bestAlong = maxDistance;
+    const originToTarget = new THREE.Vector3();
+    const hitPoint = new THREE.Vector3();
+    const shotRay = new THREE.Ray(origin, direction);
+    for (const npc of this.pedestrians) {
+      if (!npc.visible || npc.userData.dead || npc.userData.removed) continue;
+      originToTarget.set(npc.position.x, npc.position.y + 0.98, npc.position.z).sub(origin);
+      const along = originToTarget.dot(direction);
+      if (along < 1.1 || along >= bestAlong) continue;
+      const perpendicularSq = originToTarget.lengthSq() - along * along;
+      const radius = 0.44 + along * 0.009;
+      if (perpendicularSq > radius * radius) continue;
+      let blocked = false;
+      for (const box of this.city.collisionBoxes) {
+        const hit = shotRay.intersectBox(box, hitPoint);
+        if (hit && hit.distanceTo(origin) < along - 0.45) {
+          blocked = true;
+          break;
+        }
+      }
+      if (blocked) continue;
+      best = npc;
+      bestAlong = along;
+    }
+    return best;
+  }
+
+  findVehicleShotTarget(origin, direction, maxDistance = 58) {
+    let best = null;
+    let bestAlong = maxDistance;
+    const center = new THREE.Vector3();
+    const shotRay = new THREE.Ray(origin, direction);
+    const hitPoint = new THREE.Vector3();
+    for (const car of this.vehicles) {
+      if (!car.visible || car === this.playerCar || car.userData.vehicle.destroyed) continue;
+      center.set(car.position.x, car.position.y + 0.68, car.position.z);
+      const delta = center.clone().sub(origin);
+      const along = delta.dot(direction);
+      if (along < 1.2 || along >= bestAlong) continue;
+      const radius = Math.max(car.userData.vehicle.config.width, car.userData.vehicle.config.length * 0.72) * 0.5;
+      if (shotRay.distanceSqToPoint(center) > radius * radius) continue;
+      let blocked = false;
+      for (const box of this.city.collisionBoxes) {
+        const hit = shotRay.intersectBox(box, hitPoint);
+        if (hit && hit.distanceTo(origin) < along - 0.35) {
+          blocked = true;
+          break;
+        }
+      }
+      if (blocked) continue;
+      best = { car, point: origin.clone().addScaledVector(direction, along) };
+      bestAlong = along;
+    }
+    return best;
+  }
+
+  shotObstacleDistance(origin, direction, maxDistance = 58) {
+    let nearest = maxDistance;
+    const shotRay = new THREE.Ray(origin, direction);
+    const hitPoint = new THREE.Vector3();
+    for (const box of this.city.collisionBoxes) {
+      const hit = shotRay.intersectBox(box, hitPoint);
+      if (!hit) continue;
+      nearest = Math.min(nearest, hit.distanceTo(origin));
+    }
+    for (const car of this.vehicles) {
+      if (!car.visible || car === this.playerCar) continue;
+      const center = new THREE.Vector3(car.position.x, car.position.y + 0.68, car.position.z);
+      const along = center.clone().sub(origin).dot(direction);
+      if (along <= 0 || along >= nearest) continue;
+      const radius = Math.max(car.userData.vehicle.config.width, car.userData.vehicle.config.length * 0.82) * 0.5;
+      if (shotRay.distanceSqToPoint(center) < radius * radius) nearest = along;
+    }
+    return nearest;
+  }
+
+  fireWeapon() {
+    if (!this.started || this.paused || this.mode !== 'foot' || this.carjackState) return;
+    const weapon = this.weapon;
+    if (!weapon.equipped || weapon.cooldown > 0 || weapon.reloading > 0) return;
+    if (weapon.ammo <= 0) {
+      this.startReload();
+      return;
+    }
+    weapon.ammo -= 1;
+    weapon.cooldown = 0.19;
+    playCharacterAction(this.player, 'Shoot', { fade: 0.025, timeScale: 2.1 });
+    this.updateWeaponHud();
+    this.audio.gunshot();
+    this.cameraShake = Math.max(this.cameraShake, 0.055);
+    this.cameraPitch = clamp(this.cameraPitch + 0.015, 0.04, 0.72);
+    this.muzzleFlashTimer = 0.055;
+    if (this.heat < 1) this.setWanted(1);
+
+    for (const npc of this.pedestrians) {
+      if (!npc.visible || npc.userData.dead || npc.userData.removed) continue;
+      const dx = npc.position.x - this.player.position.x;
+      const dz = npc.position.z - this.player.position.z;
+      if (dx * dx + dz * dz > 22 * 22) continue;
+      const direction = new THREE.Vector3(dx, 0, dz);
+      if (direction.lengthSq() < 0.01) direction.set(0, 0, 1);
+      npc.userData.flee = { timer: 3.8, direction: direction.normalize() };
+    }
+
+    const origin = this.camera.position;
+    const direction = this.camera.getWorldDirection(this.cameraDirection).normalize();
+    const target = this.findShootTarget(origin, direction);
+    const vehicleTarget = this.findVehicleShotTarget(origin, direction);
+    const muzzle = this.temp.v1;
+    const rig = this.player.userData.rig;
+    if (rig?.weapon?.flash) rig.weapon.flash.getWorldPosition(muzzle);
+    else muzzle.copy(this.player.position).add(new THREE.Vector3(0, 1.25, 0));
+    const end = this.temp.v2;
+    const targetDistance = target
+      ? Math.hypot(target.position.x - origin.x, target.position.y + 1 - origin.y, target.position.z - origin.z)
+      : Infinity;
+    const vehicleDistance = vehicleTarget ? vehicleTarget.point.distanceTo(origin) : Infinity;
+    if (vehicleTarget && vehicleDistance < targetDistance) {
+      end.copy(vehicleTarget.point);
+      this.damageVehicle(vehicleTarget.car, 24, 'gun', end);
+      this.effects?.emitImpact(end, direction.clone().negate(), 0xffb45e, 5);
+      this.cameraShake = Math.max(this.cameraShake, 0.022);
+    } else if (target) {
+      end.set(target.position.x, target.position.y + 1.0, target.position.z);
+      const impulse = end.clone().sub(this.player.position).setY(0).normalize().multiplyScalar(2.8);
+      this.damagePedestrian(target, 58, 'gun', impulse);
+    } else {
+      const obstacleDistance = this.shotObstacleDistance(origin, direction, 58);
+      end.copy(origin).addScaledVector(direction, obstacleDistance);
+    }
+    const positions = this.tracer.geometry.attributes.position;
+    positions.setXYZ(0, muzzle.x, muzzle.y, muzzle.z);
+    positions.setXYZ(1, end.x, end.y, end.z);
+    positions.needsUpdate = true;
+    this.tracer.geometry.computeBoundingSphere();
+    this.tracer.visible = true;
+    this.tracerTimer = 0.055;
+  }
+
+  setupUI() {
+    const ids = [
+      'location-name', 'district-line', 'objective-title', 'objective-copy', 'objective-distance',
+      'objective-eyebrow', 'contract-strip', 'contract-number', 'contract-reward', 'contract-timer',
+      'contract-streak', 'contract-timer-fill',
+      'map-district', 'map-street', 'health-fill', 'armor-fill', 'drive-hud', 'speed-ring',
+      'speed-value', 'car-label', 'gear', 'car-health-fill', 'car-condition', 'radio-station', 'radio-track', 'weapon-hud', 'weapon-name', 'ammo-clip', 'ammo-reserve',
+      'wallet', 'wanted', 'stars', 'reticle', 'prompt',
+      'prompt-copy', 'toast-stack', 'subtitle', 'start-screen', 'start-button', 'pause-screen',
+      'resume-button', 'quality-button', 'reset-button', 'help-button', 'sound-button', 'debug-stats',
+      'damage-vignette', 'minimap', 'touch-action', 'touch-fire', 'touch-brake', 'touch-stick', 'touch-knob',
+      'cinematic-bars',
+    ];
+    ids.forEach((id) => {
+      this.ui[id] = document.getElementById(id);
+    });
+    if (this.ui['debug-stats']) this.ui['debug-stats'].hidden = !this.debugMode;
+    document.getElementById('game-shell')?.classList.toggle('touch-active', this.touchMode);
+    this.ui.stars.innerHTML = '<i></i><i></i><i></i><i></i><i></i>';
+    this.starElements = [...this.ui.stars.querySelectorAll('i')];
+    this.minimap = this.ui.minimap.getContext('2d');
+    this.ui['speed-ring'].style.strokeDasharray = '301.59';
+
+    this.ui['start-button'].addEventListener('click', () => this.startGame());
+    this.ui['resume-button'].addEventListener('click', () => this.setPaused(false));
+    this.ui['quality-button'].addEventListener('click', () => this.toggleQuality());
+    this.ui['reset-button'].addEventListener('click', () => {
+      this.setPaused(false);
+      this.respawn('已回到 STARFISH COAST');
+    });
+    this.ui['help-button'].addEventListener('click', () => this.setPaused(true));
+    document.getElementById('pose-button')?.addEventListener('click', () => this.togglePoseStudio());
+    this.ui['sound-button'].addEventListener('click', () => this.toggleMute());
+    this.updateQualityButton();
+  }
+
+  setupInput() {
+    window.addEventListener('keydown', (event) => {
+      if (!this.started) return;
+      if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.code)) event.preventDefault();
+      if (event.code === 'KeyP' && !event.repeat && !this.paused) {
+        event.preventDefault();
+        this.togglePoseStudio();
+        return;
+      }
+      if (this.studioMode) {
+        if (event.code === 'Escape' && !event.repeat) this.togglePoseStudio(false);
+        return;
+      }
+      this.keys[event.code] = true;
+      if (event.repeat) return;
+      if (event.code === 'KeyE') this.interact();
+      if (event.code === 'Digit1') this.toggleWeapon();
+      if (event.code === 'KeyF') {
+        if (this.weapon.equipped) this.fireWeapon();
+        else this.melee();
+      }
+      if (event.code === 'KeyQ') this.melee();
+      if (event.code === 'KeyC') this.toggleCrouch();
+      if (event.code === 'KeyV') this.toggleCameraView();
+      if (event.code === 'KeyX') this.cycleRadio();
+      if (this.debugMode && event.code === 'KeyL') {
+        const px = this.player.position.x + Math.sin(this.cameraYaw) * 6;
+        const pz = this.player.position.z + Math.cos(this.cameraYaw) * 6;
+        this.effects?.explosion(new THREE.Vector3(px, this.city.getGroundHeight(px, pz) + 0.5, pz), this.city.getGroundHeight(px, pz));
+      }
+      if (this.debugMode && event.code === 'KeyK') {
+        const car = this.findNearestVehicle(80);
+        if (car) {
+          this.toast('DEBUG · 车辆起火测试');
+          this.damageVehicle(car, 150, 'debug', new THREE.Vector3(car.position.x, car.position.y + 0.62, car.position.z));
+        } else {
+          this.toast('DEBUG · 80 米内没有车辆');
+        }
+      }
+      if (event.code === 'KeyR') this.startReload();
+      if (event.code === 'Space') this.jump();
+      if (event.code === 'KeyM') this.toggleMute();
+      if (event.code === 'KeyH' && !this.paused) this.setPaused(true);
+      if (event.code === 'Escape') {
+        if (!this.paused) this.setPaused(true);
+      }
+    });
+    window.addEventListener('keyup', (event) => {
+      this.keys[event.code] = false;
+    });
+    window.addEventListener('blur', () => {
+      this.keys = {};
+      if (this.studioMode) this.togglePoseStudio(false);
+      if (this.started && !this.paused && !this.isMobile) this.setPaused(true);
+    });
+    document.addEventListener('pointerlockchange', () => {
+      if (!this.started || this.isMobile || this.studioMode) return;
+      if (document.pointerLockElement !== this.renderer.domElement && !this.paused) {
+        this.setPaused(true);
+      } else if (document.pointerLockElement === this.renderer.domElement && this.paused) {
+        this.setPaused(false);
+      }
+    });
+    document.addEventListener('mousemove', (event) => {
+      if (this.studioMode || document.pointerLockElement !== this.renderer.domElement || this.paused) return;
+      this.cameraYaw -= event.movementX * 0.00235;
+      // Free look is decoupled from the orbit elevation. Positive cameraTilt
+      // means looking up, so mouse-up (negative movementY) raises the view.
+      this.cameraTilt = clamp(this.cameraTilt - event.movementY * 0.0018, -0.82, 0.72);
+      this.lastLookTime = this.elapsed;
+    });
+    this.renderer.domElement.addEventListener('wheel', (event) => {
+      if (this.studioMode || !this.started || this.paused) return;
+      event.preventDefault();
+      this.cameraDistance = clamp(this.cameraDistance + event.deltaY * 0.0035, 3.5, this.mode === 'vehicle' ? 12 : 8.5);
+    }, { passive: false });
+    this.renderer.domElement.addEventListener('click', () => {
+      if (this.studioMode || !this.started || this.paused || this.isMobile) return;
+      if (document.pointerLockElement !== this.renderer.domElement) this.lockPointer();
+    });
+    // In-app browsers and embedded webviews sometimes reject Pointer Lock.
+    // Right-drag remains a precise camera control instead of degrading to a
+    // horizontal-only or completely frozen view.
+    this.renderer.domElement.addEventListener('contextmenu', (event) => event.preventDefault());
+    this.renderer.domElement.addEventListener('pointerdown', (event) => {
+      if (event.pointerType === 'touch') this.setTouchMode(true);
+      if (this.studioMode || event.pointerType !== 'mouse' || event.button !== 2 || !this.started || this.paused) return;
+      this.pointerLook.active = true;
+      this.pointerLook.id = event.pointerId;
+      this.pointerLook.lastX = event.clientX;
+      this.pointerLook.lastY = event.clientY;
+      this.renderer.domElement.setPointerCapture(event.pointerId);
+    });
+    this.renderer.domElement.addEventListener('pointermove', (event) => {
+      if (this.studioMode || !this.pointerLook.active || event.pointerId !== this.pointerLook.id || this.paused) return;
+      const dx = event.clientX - this.pointerLook.lastX;
+      const dy = event.clientY - this.pointerLook.lastY;
+      this.pointerLook.lastX = event.clientX;
+      this.pointerLook.lastY = event.clientY;
+      this.cameraYaw -= dx * 0.0042;
+      this.cameraTilt = clamp(this.cameraTilt - dy * 0.0038, -0.82, 0.72);
+      this.lastLookTime = this.elapsed;
+    });
+    const endPointerLook = (event) => {
+      if (event.pointerId !== this.pointerLook.id) return;
+      this.pointerLook.active = false;
+      this.pointerLook.id = null;
+    };
+    this.renderer.domElement.addEventListener('pointerup', endPointerLook);
+    this.renderer.domElement.addEventListener('pointercancel', endPointerLook);
+    this.renderer.domElement.addEventListener('pointerdown', (event) => {
+      if (this.studioMode || event.button !== 0 || event.pointerType === 'touch' || !this.started || this.paused || this.isMobile) return;
+      if (document.pointerLockElement === this.renderer.domElement) {
+        if (this.weapon.equipped) this.fireWeapon();
+        else this.melee();
+      }
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && this.studioMode) this.togglePoseStudio(false);
+      if (document.hidden && this.started && !this.paused) this.setPaused(true);
+    });
+  }
+
+  setTouchMode(active) {
+    if (this.touchMode === active) return;
+    this.touchMode = active;
+    this.isMobile = active;
+    document.getElementById('game-shell')?.classList.toggle('touch-active', active);
+    if (active) {
+      this.ui['touch-fire'].classList.toggle('visible', this.weapon.equipped);
+      this.ui['touch-knob'].style.transform = 'translate(-50%,-50%)';
+    } else {
+      this.ui['touch-fire'].classList.remove('visible');
+    }
+  }
+
+  setupTouchControls() {
+    const stick = this.ui['touch-stick'];
+    const knob = this.ui['touch-knob'];
+    let stickPointer = null;
+
+    const resetStick = () => {
+      stickPointer = null;
+      this.touch.x = 0;
+      this.touch.y = 0;
+      this.touch.active = false;
+      knob.style.transform = 'translate(-50%,-50%)';
+    };
+
+    stick.addEventListener('pointerdown', (event) => {
+      if (!this.started || this.paused || this.studioMode) return;
+      this.setTouchMode(true);
+      stickPointer = event.pointerId;
+      stick.setPointerCapture(event.pointerId);
+      this.touch.active = true;
+      this.updateTouchStick(event, stick, knob);
+    });
+    stick.addEventListener('pointermove', (event) => {
+      if (event.pointerId !== stickPointer || this.studioMode) return;
+      this.updateTouchStick(event, stick, knob);
+    });
+    stick.addEventListener('pointerup', resetStick);
+    stick.addEventListener('pointercancel', resetStick);
+
+    this.ui['touch-action'].addEventListener('pointerdown', (event) => {
+      event.preventDefault();
+      if (this.started && !this.paused && !this.studioMode) this.interact();
+    });
+    this.ui['touch-fire'].addEventListener('pointerdown', (event) => {
+      event.preventDefault();
+      if (this.started && !this.paused && !this.studioMode) this.fireWeapon();
+    });
+    const brake = this.ui['touch-brake'];
+    brake.addEventListener('pointerdown', (event) => {
+      event.preventDefault();
+      if (this.studioMode) return;
+      this.touch.brake = true;
+      brake.setPointerCapture(event.pointerId);
+    });
+    const endBrake = () => { this.touch.brake = false; };
+    brake.addEventListener('pointerup', endBrake);
+    brake.addEventListener('pointercancel', endBrake);
+    brake.addEventListener('pointerleave', endBrake);
+
+    this.renderer.domElement.addEventListener('pointerdown', (event) => {
+      if (event.pointerType !== 'touch' || !this.started || this.paused || this.studioMode) return;
+      this.touch.lookId = event.pointerId;
+      this.touch.lastX = event.clientX;
+      this.touch.lastY = event.clientY;
+      this.renderer.domElement.setPointerCapture(event.pointerId);
+    });
+    this.renderer.domElement.addEventListener('pointermove', (event) => {
+      if (event.pointerId !== this.touch.lookId || this.paused || this.studioMode) return;
+      const dx = event.clientX - this.touch.lastX;
+      const dy = event.clientY - this.touch.lastY;
+      this.touch.lastX = event.clientX;
+      this.touch.lastY = event.clientY;
+      this.cameraYaw -= dx * 0.006;
+      this.cameraTilt = clamp(this.cameraTilt - dy * 0.0032, -0.82, 0.72);
+      this.lastLookTime = this.elapsed;
+    });
+    const endLook = (event) => {
+      if (event.pointerId === this.touch.lookId) this.touch.lookId = null;
+    };
+    this.renderer.domElement.addEventListener('pointerup', endLook);
+    this.renderer.domElement.addEventListener('pointercancel', endLook);
+  }
+
+  updateTouchStick(event, stick, knob) {
+    const rect = stick.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    let dx = event.clientX - cx;
+    let dy = event.clientY - cy;
+    const length = Math.hypot(dx, dy);
+    const radius = rect.width * 0.34;
+    if (length > radius) {
+      dx = dx / length * radius;
+      dy = dy / length * radius;
+    }
+    this.touch.x = dx / radius;
+    this.touch.y = dy / radius;
+    knob.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`;
+  }
+
+  startGame() {
+    if (this.started) return;
+    this.started = true;
+    this.ui['start-screen'].classList.add('gone');
+    document.getElementById('game-shell')?.classList.remove('not-started');
+    this.updateHud();
+    this.drawMinimap();
+    this.audio.start().then(() => {
+      this.audio.enter();
+      if (this.mode === 'vehicle') this.audio.startRadio();
+    });
+    if (!this.isMobile) {
+      this.lockPointer();
+    }
+    this.showSubtitle('<b>日落大道</b> · 抢下街边那辆车，接第一单海滨快递。', 6.5);
+    this.toast('城市已解锁 · 第一单在等你');
+  }
+
+  togglePoseStudio(force) {
+    if (!this.started) return;
+    const active = force ?? !this.studioMode;
+    if (active === this.studioMode) return;
+    if (active) {
+      if (this.paused) this.setPaused(false);
+      if (this.carjackState) {
+        this.toast('完成当前夺车动作后再进入 POSE STUDIO');
+        return;
+      }
+      if (this.mode !== 'foot') {
+        this.toast('先下车再进入 POSE STUDIO');
+        return;
+      }
+      this.studioMode = true;
+      this.keys = {};
+      this.touch.x = 0;
+      this.touch.y = 0;
+      this.touch.active = false;
+      this.touch.brake = false;
+      this.touch.lookId = null;
+      this.pointerLook.active = false;
+      this.pointerLook.id = null;
+      this.ui['touch-knob'].style.transform = 'translate(-50%,-50%)';
+      this.audio.updateVehicle(0, 0, false);
+      this.poseStudio?.activate();
+      this.showSubtitle('<b>POSE / CAMERA</b> · 拖动关节调整姿势，拖拽画面环绕机位。', 3.2);
+      return;
+    }
+    this.studioMode = false;
+    this.poseStudio?.deactivate();
+    this.lastRenderTime = 0;
+    this.lastFrameTime = performance.now();
+    if (!this.isMobile) this.lockPointer();
+  }
+
+  setPaused(paused) {
+    if (!this.started) return;
+    if (paused === this.paused) return;
+    this.paused = paused;
+    this.ui['pause-screen'].hidden = !paused;
+    this.ui['cinematic-bars'].classList.toggle('active', paused);
+    if (paused) {
+      this.lastRenderTime = performance.now();
+      this.keys = {};
+      this.touch.x = 0;
+      this.touch.y = 0;
+      this.touch.brake = false;
+      this.audio.updateVehicle(0, 0, false);
+      this.audio.stopRadio();
+      if (!this.isMobile && document.pointerLockElement) document.exitPointerLock();
+    } else {
+      this.lastRenderTime = 0;
+      this.lastFrameTime = performance.now();
+      if (!this.isMobile) this.lockPointer();
+      this.audio.enter();
+      if (this.mode === 'vehicle') this.audio.startRadio();
+    }
+  }
+
+  lockPointer() {
+    if (this.isMobile || !this.renderer?.domElement?.requestPointerLock) return;
+    try {
+      const result = this.renderer.domElement.requestPointerLock();
+      if (result?.catch) result.catch(() => {});
+    } catch {
+      // Pointer lock is an enhancement; keyboard and drag input remain available.
+    }
+  }
+
+  toggleMute() {
+    this.audio.setMuted(!this.audio.muted);
+    this.ui['sound-button'].classList.toggle('muted', this.audio.muted);
+    this.ui['sound-button'].textContent = this.audio.muted ? 'MUTED' : 'SOUND';
+  }
+
+  toggleQuality() {
+    this.quality = this.quality === 'cinematic' ? 'performance' : 'cinematic';
+    this.renderScale = 1;
+    this.frameCostMs = 16.67;
+    this.updateQualityButton();
+    this.resize();
+    this.toast(this.quality === 'cinematic' ? '画质：电影级' : '画质：流畅优先');
+  }
+
+  updateQualityButton() {
+    this.ui['quality-button'].textContent = this.quality === 'cinematic' ? '画质：电影级' : '画质：流畅优先';
+  }
+
+  resize() {
+    const width = window.innerWidth;
+    const height = window.innerHeight;
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+    const mobile = window.innerWidth < 760;
+    this.basePixelRatio = Math.min(
+      window.devicePixelRatio || 1,
+      this.quality === 'cinematic' ? (mobile ? 1.25 : 1.8) : (mobile ? 1 : 1.25),
+    );
+    const ratio = this.basePixelRatio * this.renderScale;
+    this.renderer.setPixelRatio(ratio);
+    this.renderer.setSize(width, height);
+    this.composer.setPixelRatio(ratio);
+    this.composer.setSize(width, height);
+    this.bloomPass.enabled = this.quality === 'cinematic';
+    this.cinematicGradePass.enabled = !this.postDisabled;
+    if (this.cinematicGradePass.uniforms.resolution) {
+      this.cinematicGradePass.uniforms.resolution.value.set(width * ratio, height * ratio);
+    }
+  }
+
+  updateAdaptiveResolution(frameMs) {
+    // The native DOM HUD stays sharp at every scale. The 3D target only steps
+    // down after a sustained sub-48-FPS period and recovers slowly, so capable
+    // GPUs keep the original 1.8x cinematic precision without oscillating.
+    if (!this.started || this.paused || this.studioMode || frameMs <= 0 || frameMs > 120) return;
+    // Native-resolution displays already render at the artistic target. Only
+    // high-DPI targets can recover meaningful GPU time without visibly
+    // softening the 3D scene, so leave 1x displays at their exact resolution.
+    if (this.basePixelRatio <= 1.05) return;
+    this.frameCostMs += (frameMs - this.frameCostMs) * 0.075;
+    this.adaptiveFrameCount += 1;
+    if (this.adaptiveFrameCount < 60) return;
+    this.adaptiveFrameCount = 0;
+    const now = performance.now();
+    if (now - this.lastResolutionAdjustAt < 2300) return;
+    const minScale = this.quality === 'cinematic' ? 0.88 : 0.76;
+    let nextScale = this.renderScale;
+    if (this.frameCostMs > 22 && this.renderScale > minScale) {
+      nextScale = Math.max(minScale, this.renderScale - 0.04);
+    } else if (this.frameCostMs < 18.2 && this.renderScale < 1) {
+      nextScale = Math.min(1, this.renderScale + 0.025);
+    }
+    if (Math.abs(nextScale - this.renderScale) < 0.001) return;
+    this.renderScale = nextScale;
+    this.lastResolutionAdjustAt = now;
+    this.resize();
+  }
+
+  startReminder() {
+    document.getElementById('loading')?.classList.add('gone');
+  }
+
+  interact() {
+    if (!this.started || this.paused || this.carjackState) return;
+    if (this.mode === 'vehicle') {
+      this.exitVehicle();
+      return;
+    }
+
+    let car = this.nearVehicle;
+    if (car && (!car.visible || car.userData.vehicle.destroyed)) car = null;
+    if (car && this.vehicleInteractionGap(car) > 5.0) car = null;
+    car ??= this.findNearestVehicleByGap(5.0);
+    if (!car) {
+      const nearby = this.findNearestVehicle(10);
+      if (nearby) {
+        this.toast(`再靠近一点 · <b>${nearby.userData.vehicle.label}</b>`);
+      } else {
+        this.toast('附近没有可夺取的车辆');
+      }
+      return;
+    }
+
+    const data = car.userData.vehicle;
+    // A car chosen for a carjack must stop before the approach animation,
+    // otherwise path traffic drives away underneath the interaction.
+    car.userData.traffic = false;
+    car.userData.route = null;
+    data.speed = 0;
+    data.chasing = false;
+    const right = new THREE.Vector3(Math.cos(car.rotation.y), 0, -Math.sin(car.rotation.y));
+    const forward = new THREE.Vector3(Math.sin(car.rotation.y), 0, Math.cos(car.rotation.y));
+    const side = Math.sign((this.player.position.x - car.position.x) * right.x + (this.player.position.z - car.position.z) * right.z) || 1;
+    const sideName = side < 0 ? 'left' : 'right';
+    const hasOccupant = Boolean(data.driver || (car.userData.traffic && !car.userData.parked));
+    const door = car.position.clone()
+      .addScaledVector(right, side * (data.config.width * 0.5 + 0.58))
+      .addScaledVector(forward, data.type === 'truck' ? 0.22 : 0.42);
+    door.y = this.city.getGroundHeight(door.x, door.z);
+    setVehicleDoorOpen(car, 'left', 0);
+    setVehicleDoorOpen(car, 'right', 0);
+    const enterAt = hasOccupant ? 1.16 : 0.42;
+    const enterDuration = hasOccupant ? 0.68 : 0.5;
+    this.carjackState = {
+      car,
+      timer: 0,
+      total: enterAt + enterDuration + 0.04,
+      enterAt,
+      enterDuration,
+      approachDuration: hasOccupant ? 0.42 : 0.28,
+      grabAt: hasOccupant ? 0.54 : Infinity,
+      side,
+      sideName,
+      hasOccupant,
+      door,
+      right,
+      forward,
+      start: this.player.position.clone(),
+      driverPulled: false,
+      ejectedDriver: null,
+      grabbed: false,
+    };
+    this.footSpeed = 0;
+    this.player.rotation.y = Math.atan2(car.position.x - this.player.position.x, car.position.z - this.player.position.z);
+    this.cameraYaw = Math.atan2(car.position.x - this.player.position.x, car.position.z - this.player.position.z);
+    this.cameraDistance = Math.min(this.cameraDistance, data.type === 'truck' ? 6.1 : 4.9);
+    playCharacterAction(this.player, 'Interact', { fade: 0.08, timeScale: 1.18 });
+    this.audio.carjack();
+    this.ui.prompt.classList.add('visible');
+    this.ui.prompt.classList.add('busy');
+    this.ui['prompt-copy'].textContent = hasOccupant ? '拉下司机…' : '上车中…';
+    this.ui.prompt.querySelector('kbd').textContent = '…';
+  }
+
+  vehicleInteractionGap(car) {
+    const data = car.userData.vehicle;
+    const dx = this.player.position.x - car.position.x;
+    const dz = this.player.position.z - car.position.z;
+    const rightX = Math.cos(car.rotation.y);
+    const rightZ = -Math.sin(car.rotation.y);
+    const forwardX = Math.sin(car.rotation.y);
+    const forwardZ = Math.cos(car.rotation.y);
+    const localX = dx * rightX + dz * rightZ;
+    const localZ = dx * forwardX + dz * forwardZ;
+    const halfWidth = data.config.width * 0.5;
+    const halfLength = data.config.length * 0.5;
+    const closestX = clamp(localX, -halfWidth, halfWidth);
+    const closestZ = clamp(localZ, -halfLength, halfLength);
+    return Math.hypot(localX - closestX, localZ - closestZ);
+  }
+
+  findNearestVehicleByGap(maxGap = 5.0) {
+    let best = null;
+    let bestGap = maxGap;
+    for (const car of this.vehicles) {
+      if (car === this.playerCar || !car.visible || car.userData.vehicle.destroyed) continue;
+      const dx = car.position.x - this.player.position.x;
+      const dz = car.position.z - this.player.position.z;
+      if (dx * dx + dz * dz > 12 * 12) continue;
+      const gap = this.vehicleInteractionGap(car);
+      if (gap < bestGap) {
+        best = car;
+        bestGap = gap;
+      }
+    }
+    return best;
+  }
+
+  findNearestVehicle(maxDistance = 7.2) {
+    const origin = this.player.position;
+    let best = null;
+    let bestDist = maxDistance;
+    for (const car of this.vehicles) {
+      if (car === this.playerCar || !car.visible || car.userData.vehicle.destroyed) continue;
+      const dx = car.position.x - origin.x;
+      const dz = car.position.z - origin.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist < bestDist) {
+        best = car;
+        bestDist = dist;
+      }
+    }
+    return best;
+  }
+
+  enterVehicle(car, options = {}) {
+    const data = car.userData.vehicle;
+    if (!data || data.destroyed) return;
+    cancelCharacterAction(this.player, 0.08);
+    const wasTraffic = Boolean(car.userData.traffic && !car.userData.parked);
+    if (wasTraffic && !options.driverPulled) this.ejectDriver(car, { animated: false, fromSeat: true });
+    car.userData.route = null;
+    car.userData.traffic = false;
+    car.userData.parked = false;
+    data.isPlayer = true;
+    data.occupied = true;
+    data.chasing = false;
+    this.crouching = false;
+    setVehicleDoorOpen(car, 'left', 0);
+    setVehicleDoorOpen(car, 'right', 0);
+    this.playerCar = car;
+    this.effects?.setPlayerVehicle(car);
+    const motorcycle = data.type === 'motorcycle';
+    this.player.visible = motorcycle;
+    this.mode = 'vehicle';
+    if (motorcycle) {
+      this.player.rotation.order = 'YXZ';
+      this.syncMotorcycleRider(car, 0);
+      playCharacterAction(this.player, 'DriveLoop', { fade: 0.12, loop: true });
+    }
+    const rig = this.player.userData.rig;
+    if (rig?.weapon) rig.weapon.group.visible = false;
+    car.userData.vehicle.wheels.forEach((wheel) => { wheel.steer.visible = true; });
+    this.ui['weapon-hud'].classList.remove('visible');
+    this.ui.reticle.classList.remove('armed');
+    this.ui['touch-fire'].classList.remove('visible');
+    this.vehicleSpeed = Math.abs(data.speed) < 2 ? 0 : data.speed;
+    this.cameraYaw = car.rotation.y;
+    this.cameraTilt = 0.02;
+    this.cameraDistance = data.type === 'motorcycle' ? (this.isMobile ? 4.5 : 4.8) : (this.isMobile ? 7.2 : 7.6);
+    this.audio.carjack();
+    this.audio.startRadio();
+    this.updateRadioHud();
+    const firstSteal = this.objectiveState === 'steal';
+    this.ui.prompt.classList.remove('busy');
+    if (firstSteal) {
+      this.startContract(this.mission.nextIndex);
+      this.toast(`已夺取 <b>${data.label}</b> · ${this.mission.active?.title ?? '新合同'}`);
+    } else {
+      this.toast(`已夺取 <b>${data.label}</b> · 合约继续进行`);
+    }
+    // Taking a street car is the core fantasy here. It must not create heat;
+    // violence, gunfire and lethal driving are the crimes that summon police.
+    this.ui['drive-hud'].classList.add('visible');
+    this.cinematicBars(0.7);
+  }
+
+  ejectDriver(car, options = {}) {
+    car.userData.driverEjected = true;
+    if (car.userData.vehicle.driver) car.userData.vehicle.driver.visible = false;
+    const npc = createDetailedCharacter({ seed: this.rng(), height: 0.94 + this.rng() * 0.1 });
+    const right = new THREE.Vector3(Math.cos(car.rotation.y), 0, -Math.sin(car.rotation.y));
+    const forward = new THREE.Vector3(Math.sin(car.rotation.y), 0, Math.cos(car.rotation.y));
+    const side = right.clone().multiplyScalar(options.side ?? 1);
+    const seat = car.position.clone().addScaledVector(right, -0.28);
+    const outside = car.position.clone()
+      .addScaledVector(side, car.userData.vehicle.config.width * 0.5 + 1.05)
+      .addScaledVector(forward, 0.5);
+    outside.y = this.city.getGroundHeight(outside.x, outside.z);
+    npc.position.copy(options.fromSeat ? seat : outside);
+    npc.position.y = this.city.getGroundHeight(npc.position.x, npc.position.z);
+    npc.rotation.y = Math.atan2(side.x, side.z);
+    npc.userData.route = null;
+    npc.userData.flee = options.animated ? null : { timer: 3.8, direction: side.clone() };
+    npc.userData.carjackEject = options.animated
+      ? {
+        elapsed: 0,
+        duration: 0.72,
+        from: npc.position.clone(),
+        to: outside,
+        direction: side.clone(),
+        tumbleSign: side.x >= 0 ? 1 : -1,
+      }
+      : null;
+    npc.userData.health = 100;
+    npc.userData.dead = false;
+    if (options.animated) playCharacterAction(npc, 'Hit', { fade: 0.05, timeScale: 1.08, hold: true });
+    this.scene.add(npc);
+    this.pedestrians.push(npc);
+    this.showSubtitle(options.animated ? '拽住司机 · 拉出驾驶位。' : '驾驶员被赶下了车。', 2.1);
+    return npc;
+  }
+
+  exitVehicle() {
+    if (!this.playerCar) return;
+    const car = this.playerCar;
+    const data = car.userData.vehicle;
+    this.vehicleSpeed = 0;
+    data.speed = 0;
+    data.isPlayer = false;
+    data.occupied = false;
+    const right = this.temp.right.set(Math.cos(car.rotation.y), 0, -Math.sin(car.rotation.y));
+    const forward = new THREE.Vector3(Math.sin(car.rotation.y), 0, Math.cos(car.rotation.y));
+    const sideOffset = data.config.width * 0.5 + 1.35;
+    const endOffset = data.config.length * 0.5 + 1.15;
+    const exitOffsets = [
+      [sideOffset, 0],
+      [-sideOffset, 0],
+      [0, endOffset],
+      [0, -endOffset],
+      [sideOffset, 1.25],
+      [-sideOffset, 1.25],
+      [sideOffset, -1.25],
+      [-sideOffset, -1.25],
+    ];
+    const isClear = (point) => {
+      if (point.x < this.worldBounds.minX || point.x > this.waterEdgeX - 0.4
+        || point.z < this.worldBounds.minZ || point.z > this.worldBounds.maxZ) return false;
+      for (const collider of this.queryColliders(this.walkingColliderIndex, point.x, point.z, 1.2)) {
+        const hit = collider.polygon
+          ? circleVsPolygon(point, 0.45, collider.polygon)
+          : circleVsAABB(point, 0.45, collider);
+        if (hit) return false;
+      }
+      for (const other of this.vehicles) {
+        if (other === car || !other.visible) continue;
+        const otherData = other.userData.vehicle;
+        if (circleVsOBB(
+          point,
+          0.45,
+          other.position.x,
+          other.position.z,
+          otherData.config.width * 0.5 + 0.06,
+          otherData.config.length * 0.5 + 0.06,
+          other.rotation.y,
+        )) return false;
+      }
+      return true;
+    };
+    let candidate = car.position.clone().addScaledVector(right, sideOffset);
+    candidate.y = 0;
+    let foundClearExit = false;
+    for (const [side, depth] of exitOffsets) {
+      const test = car.position.clone().addScaledVector(right, side).addScaledVector(forward, depth);
+      test.y = 0;
+      if (isClear(test)) {
+        candidate = test;
+        foundClearExit = true;
+        break;
+      }
+    }
+    // If the vehicle itself is wedged against a wall or partially inside a
+    // collision volume, the fixed door offsets can all fail. Search outward in
+    // rings so the player is still placed on a walkable point instead of being
+    // ejected into the facade.
+    if (!foundClearExit) {
+      for (let radius = 1.8; radius <= 7.2 && !foundClearExit; radius += 0.9) {
+        for (let step = 0; step < 12; step += 1) {
+          const angle = (step / 12) * Math.PI * 2;
+          const test = new THREE.Vector3(
+            car.position.x + Math.cos(angle) * radius,
+            0,
+            car.position.z + Math.sin(angle) * radius,
+          );
+          if (isClear(test)) {
+            candidate = test;
+            foundClearExit = true;
+            break;
+          }
+        }
+      }
+    }
+    candidate.x = clamp(candidate.x, this.worldBounds.minX, this.waterEdgeX - 0.4);
+    candidate.z = clamp(candidate.z, this.worldBounds.minZ, this.worldBounds.maxZ);
+    candidate.y = this.city.getGroundHeight(candidate.x, candidate.z);
+    cancelCharacterAction(this.player, 0.12);
+    this.player.position.copy(candidate);
+    this.player.visible = true;
+    this.player.rotation.set(0, car.rotation.y + Math.PI / 2, 0, 'YXZ');
+    this.playerCar = null;
+    this.effects?.setPlayerVehicle(null);
+    this.mode = 'foot';
+    this.crouching = false;
+    if (this.weapon.equipped) {
+      const rig = this.player.userData.rig;
+      if (rig?.weapon) rig.weapon.group.visible = true;
+      this.ui['weapon-hud'].classList.add('visible');
+      this.ui.reticle.classList.add('armed');
+      this.ui['touch-fire'].classList.toggle('visible', this.isMobile);
+    }
+    this.footSpeed = 0;
+    this.verticalVelocity = 0;
+    this.onGround = true;
+    this.ui['drive-hud'].classList.remove('visible');
+    this.audio.stopRadio();
+    this.audio.exit();
+    this.toast('已下车');
+  }
+
+  updateRadioHud() {
+    const station = this.audio.getRadioStation();
+    if (!station) return;
+    this.ui['radio-station'].textContent = station.name;
+    this.ui['radio-track'].textContent = station.track;
+  }
+
+  cycleRadio() {
+    if (!this.started || this.paused) return;
+    if (this.mode !== 'vehicle') {
+      this.toast('车载电台仅能在驾驶时使用');
+      return;
+    }
+    const station = this.audio.nextRadio();
+    this.updateRadioHud();
+    this.audio.startRadio();
+    this.toast(`<b>${station.name}</b> · ${station.track}`);
+  }
+
+  toggleCameraView() {
+    if (!this.started || this.paused) return;
+    if (this.mode !== 'vehicle' || !this.playerCar) {
+      this.toast('驾驶时才能切换车内视角');
+      return;
+    }
+    this.cameraMode = this.cameraMode === 'cockpit' ? 'chase' : 'cockpit';
+    this.cameraYaw = this.playerCar.rotation.y;
+    this.cameraTilt = 0;
+    this.lastLookTime = this.elapsed;
+    this.toast(this.cameraMode === 'cockpit' ? '车内视角开启 · V 返回追尾视角' : '追尾视角开启');
+  }
+
+  setWanted(level) {
+    const previous = this.heat;
+    this.heat = clamp(level, 0, 5);
+    this.starElements.forEach((star, index) => star.classList.toggle('on', index < this.heat));
+    this.ui.wanted.classList.toggle('active', this.heat > 0);
+    if (this.heat > 0) {
+      this.heatTimer = 42 + this.heat * 12;
+      if (previous === 0) {
+        this.policeActive = false;
+        this.policeRespondAt = this.elapsed + 4.5;
+        this.audio.setHeat(0);
+      }
+    } else {
+      this.heatTimer = 0;
+      this.policeActive = false;
+      this.policeRespondAt = 0;
+      this.audio.setHeat(0);
+      this.policeCars.forEach((car) => { car.userData.vehicle.chasing = false; });
+    }
+  }
+
+  activatePolice() {
+    if (this.policeActive) return;
+    this.policeActive = true;
+    this.audio.setHeat(this.heat);
+    const target = this.mode === 'vehicle' && this.playerCar ? this.playerCar.position : this.player.position;
+    const heading = this.mode === 'vehicle' && this.playerCar ? this.playerCar.rotation.y : this.cameraYaw;
+    const behindX = target.x - Math.sin(heading) * 82;
+    const behindZ = target.z - Math.cos(heading) * 82;
+    this.policeCars.forEach((car, index) => {
+      const data = car.userData.vehicle;
+      data.chasing = true;
+      data.route = null;
+      car.userData.traffic = false;
+      car.position.set(behindX + (index ? 5.2 : -5.2), 0.16, behindZ + index * 12);
+      car.rotation.y = heading;
+      data.speed = 14;
+    });
+  }
+
+  formatContractTime(seconds) {
+    const safe = Math.max(0, Math.ceil(seconds));
+    return `${Math.floor(safe / 60)}:${String(safe % 60).padStart(2, '0')}`;
+  }
+
+  startContract(index = this.mission.nextIndex) {
+    if (!this.contracts?.length) return;
+    const contract = this.contracts[index % this.contracts.length];
+    this.contractIndex = contract.index;
+    this.mission.active = contract;
+    this.mission.phase = 'pickup';
+    this.mission.deadline = 0;
+    this.mission.remaining = 0;
+    this.mission.phaseTimer = 0;
+    this.mission.lastResult = 'active';
+    this.objectiveCompleted = false;
+    this.setObjectiveState('pickup');
+    this.updateContractHud();
+    this.showSubtitle(`<b>新合同 · ${contract.title}</b> · ${contract.client} 在 ${contract.pickup.road} 等你。`, 4.2);
+  }
+
+  beginContractDelivery() {
+    const contract = this.mission.active;
+    if (!contract || this.mission.phase !== 'pickup') return;
+    this.mission.phase = 'deliver';
+    this.mission.deadline = this.elapsed + contract.time;
+    this.mission.remaining = contract.time;
+    this.objectiveCompleted = false;
+    this.setObjectiveState('deliver');
+    this.updateContractHud();
+    this.audio.tone(530, 0.11, 'triangle', 0.035);
+    this.toast(`已接货 · <b>${this.formatContractTime(contract.time)}</b> 内送达`);
+    this.showSubtitle(`<b>${contract.title}</b> · 货已上车，沿导航驶向 ${contract.dropoff.road}。`, 4.2);
+  }
+
+  completeContract() {
+    const contract = this.mission.active;
+    if (!contract || this.mission.phase !== 'deliver') return;
+    const remaining = Math.max(0, this.mission.deadline - this.elapsed);
+    const timeBonus = Math.floor(remaining * 7);
+    const streakBonus = this.mission.streak * 180;
+    const reward = contract.reward + timeBonus + streakBonus;
+    this.cash += reward;
+    this.contractTotalEarned += reward;
+    this.mission.streak += 1;
+    this.mission.lastResult = 'complete';
+    this.mission.nextIndex = (contract.index + 1) % this.contracts.length;
+    this.mission.phase = 'intermission';
+    this.mission.phaseTimer = 3.1;
+    this.objectiveCompleted = true;
+    this.ui.wallet.querySelector('b').textContent = `$${formatMoney(this.cash)}`;
+    this.setObjectiveState('intermission');
+    this.updateContractHud();
+    this.audio.tone(660, 0.12, 'triangle', 0.04);
+    setTimeout(() => this.audio.tone(880, 0.16, 'triangle', 0.035), 110);
+    this.toast(`合同完成 · <b>+$${formatMoney(reward)}</b> · 连送 x${this.mission.streak}`);
+    this.showSubtitle(`<b>DELIVERY COMPLETE</b> · ${contract.client} 已签收。剩余时间奖励 $${formatMoney(timeBonus)}。`, 4.2);
+    this.cinematicBars(0.8);
+  }
+
+  failContract() {
+    const contract = this.mission.active;
+    if (!contract || this.mission.phase !== 'deliver') return;
+    this.mission.streak = 0;
+    this.mission.lastResult = 'expired';
+    this.mission.nextIndex = (contract.index + 1) % this.contracts.length;
+    this.mission.phase = 'intermission';
+    this.mission.phaseTimer = 2.8;
+    this.mission.remaining = 0;
+    this.setObjectiveState('intermission');
+    this.updateContractHud();
+    this.audio.tone(95, 0.22, 'sawtooth', 0.035);
+    this.toast('合同超时 · <b>连送中断</b>');
+    this.showSubtitle('<b>DELIVERY EXPIRED</b> · 客户取消了订单，准备接下一单。', 3.8);
+  }
+
+  resetMission() {
+    this.mission.phase = 'steal';
+    this.mission.active = null;
+    this.mission.nextIndex = 0;
+    this.mission.deadline = 0;
+    this.mission.remaining = 0;
+    this.mission.phaseTimer = 0;
+    this.mission.streak = 0;
+    this.mission.lastResult = 'reset';
+    this.objectiveCompleted = false;
+    this.setObjectiveState('steal');
+    this.updateContractHud();
+  }
+
+  updateMission(dt) {
+    if (this.mission.phase === 'intermission') {
+      this.mission.phaseTimer -= dt;
+      if (this.mission.phaseTimer <= 0) this.startContract(this.mission.nextIndex);
+      return;
+    }
+    if (this.mission.phase !== 'deliver') return;
+    this.mission.remaining = Math.max(0, this.mission.deadline - this.elapsed);
+    if (this.mission.remaining <= 0) this.failContract();
+  }
+
+  setObjectiveState(state) {
+    this.objectiveState = state;
+    const active = this.mission.active;
+    const objective = this.ui['objective-card'];
+    if (objective) objective.dataset.state = state;
+    if (this.objectiveMarker) {
+      const deliver = state === 'deliver';
+      this.objectiveMarker.userData.ring.material.color.setHex(deliver ? 0xff4f87 : 0xffc85a);
+      this.objectiveMarker.userData.beam.material.color.setHex(deliver ? 0xff4f87 : 0xffb93d);
+      this.objectiveMarker.userData.diamond.material.color.setHex(deliver ? 0xff86ab : 0xffcf75);
+      this.objectiveMarker.userData.diamond.material.emissive.setHex(deliver ? 0xff245f : 0xff9d32);
+    }
+    if (state === 'steal') {
+      this.objectiveTarget = this.spawnCar ? this.spawnCar.position.clone() : null;
+      this.ui['objective-eyebrow'].textContent = 'STREET HUSTLE';
+      this.ui['objective-title'].textContent = '抢下街边的车';
+      this.ui['objective-copy'].textContent = '靠近车辆，按 E 夺取方向盘';
+      this.ui['objective-distance'].textContent = '目标就在前方';
+    } else if (state === 'pickup' && active) {
+      this.objectiveTarget = new THREE.Vector3(active.pickup.x, active.pickup.y, active.pickup.z);
+      this.ui['objective-eyebrow'].textContent = `JOB ${String(active.index + 1).padStart(2, '0')} · PICKUP`;
+      this.ui['objective-title'].textContent = `取件 · ${active.title}`;
+      this.ui['objective-copy'].textContent = `${active.client} · 驶入 ${active.pickup.road} 的金色接货点`;
+      this.ui['objective-distance'].textContent = '等待导航';
+    } else if (state === 'deliver' && active) {
+      this.objectiveTarget = new THREE.Vector3(active.dropoff.x, active.dropoff.y, active.dropoff.z);
+      this.ui['objective-eyebrow'].textContent = `JOB ${String(active.index + 1).padStart(2, '0')} · DELIVERY`;
+      this.ui['objective-title'].textContent = `送往 ${active.title}`;
+      this.ui['objective-copy'].textContent = `${active.client} · 在计时结束前抵达粉色交付点`;
+      this.ui['objective-distance'].textContent = '等待导航';
+    } else if (state === 'intermission') {
+      this.objectiveTarget = null;
+      this.ui['objective-eyebrow'].textContent = 'CONTRACT STATUS';
+      this.ui['objective-title'].textContent = this.mission.lastResult === 'complete' ? '合同完成' : '合同超时';
+      this.ui['objective-copy'].textContent = this.mission.lastResult === 'complete'
+        ? `本单已结算 · 连送 x${this.mission.streak} · 下一单即将派发`
+        : '连送已中断 · 下一单即将派发';
+      this.ui['objective-distance'].textContent = 'NEXT JOB';
+      if (this.objectiveMarker) this.objectiveMarker.visible = false;
+    } else {
+      this.objectiveTarget = null;
+      this.ui['objective-eyebrow'].textContent = 'FREEROAM';
+      this.ui['objective-title'].textContent = '城市属于你';
+      this.ui['objective-copy'].textContent = '自由探索，随时抢下另一辆车';
+      this.ui['objective-distance'].textContent = '∞';
+    }
+  }
+
+  updateObjective() {
+    if (!this.objectiveTarget) return;
+    const position = this.mode === 'vehicle' && this.playerCar ? this.playerCar.position : this.player.position;
+    const dist = Math.hypot(position.x - this.objectiveTarget.x, position.z - this.objectiveTarget.z);
+    this.ui['objective-distance'].textContent = dist < (this.objectiveState === 'steal' ? 7.5 : 14) ? '就在附近' : `${Math.round(dist)} M`;
+    this.objectiveMarker.position.set(this.objectiveTarget.x, this.city.getGroundHeight(this.objectiveTarget.x, this.objectiveTarget.z) + 0.03, this.objectiveTarget.z);
+    this.objectiveMarker.visible = true;
+    const driving = this.mode === 'vehicle' && this.playerCar;
+    if (dist < 13 && !this.objectiveCompleted && this.mission.phase === 'pickup') {
+      if (driving) {
+        this.beginContractDelivery();
+        return;
+      }
+      if (this.elapsed > (this.mission.lastHintAt ?? 0) + 4) {
+        this.mission.lastHintAt = this.elapsed;
+        this.showSubtitle('<b>需要车辆</b> · 取件和交付都必须驾驶车辆完成。', 2.8);
+      }
+    }
+    if (dist < 14 && !this.objectiveCompleted && this.mission.phase === 'deliver') {
+      if (driving) this.completeContract();
+      else if (this.elapsed > (this.mission.lastHintAt ?? 0) + 4) {
+        this.mission.lastHintAt = this.elapsed;
+        this.showSubtitle('<b>需要车辆</b> · 返回车上完成本次交付。', 2.8);
+      }
+    }
+    if (this.objectiveState === 'steal' && this.spawnCar) {
+      this.objectiveMarker.position.set(this.spawnCar.position.x, this.spawnCar.position.y + 0.03, this.spawnCar.position.z);
+    }
+  }
+
+  updateContractHud() {
+    const strip = this.ui['contract-strip'];
+    if (!strip) return;
+    const active = this.mission.active;
+    const visible = Boolean(active) && ['pickup', 'deliver', 'intermission'].includes(this.mission.phase);
+    strip.hidden = !visible;
+    if (!visible) return;
+    this.ui['contract-number'].textContent = String(active.index + 1).padStart(2, '0');
+    this.ui['contract-reward'].textContent = `$${formatMoney(active.reward)}`;
+    this.ui['contract-streak'].textContent = `x${this.mission.streak}`;
+    const delivering = this.mission.phase === 'deliver';
+    this.ui['contract-timer'].textContent = delivering
+      ? this.formatContractTime(this.mission.remaining)
+      : this.mission.phase === 'intermission' ? '--:--' : 'READY';
+    strip.classList.toggle('urgent', delivering && this.mission.remaining <= 15);
+    const fill = this.ui['contract-timer-fill'];
+    fill.style.width = delivering ? `${clamp(this.mission.remaining / active.time, 0, 1) * 100}%` : '0%';
+  }
+
+  update(dt) {
+    if (this.worldResetPending) {
+      this.worldResetPending = false;
+      this.resetWorldForRespawn();
+    }
+    if (this.mode === 'foot') this.updateFoot(dt);
+    else this.updateDriving(dt);
+    this.updateWeapon(dt);
+    this.updatePickups(dt);
+    this.updateTraffic(dt);
+    this.updateHeroVehicleLod();
+    this.updateVehicleDamage(dt);
+    this.effects?.update(dt, this.vehicles, this.camera.position);
+    this.updatePedestrians(dt);
+    this.updateAmbientPopulation(dt);
+    this.updatePolice(dt);
+    this.updateHeat(dt);
+    this.updateMission(dt);
+    this.updateInteractionPrompt();
+    this.updateObjective();
+    this.updateMarker(dt);
+
+    this.heatTimer = Math.max(0, this.heatTimer);
+    this.meleeCooldown = Math.max(0, this.meleeCooldown - dt);
+    this.damageFlash = Math.max(0, this.damageFlash - dt * 2.8);
+    this.ui['damage-vignette'].style.opacity = String(this.damageFlash * 0.72);
+    this.audio.updateVehicle(this.vehicleSpeed, this.getThrottle(), this.mode === 'vehicle');
+
+    this.hudAccumulator += dt;
+    this.mapAccumulator += dt;
+    if (this.hudAccumulator > 0.08) {
+      this.hudAccumulator = 0;
+      this.updateHud();
+    }
+    if (this.mapAccumulator > 0.07) {
+      this.mapAccumulator = 0;
+      this.drawMinimap();
+    }
+  }
+
+  getMoveInput(target = new THREE.Vector2()) {
+    const forward = (this.keys.KeyW || this.keys.ArrowUp ? 1 : 0) - (this.keys.KeyS || this.keys.ArrowDown ? 1 : 0) - this.touch.y;
+    const right = (this.keys.KeyD || this.keys.ArrowRight ? 1 : 0) - (this.keys.KeyA || this.keys.ArrowLeft ? 1 : 0) + this.touch.x;
+    target.set(right, forward, 0);
+    if (target.lengthSq() > 1) target.normalize();
+    return target;
+  }
+
+  getThrottle() {
+    return clamp((this.keys.KeyW || this.keys.ArrowUp ? 1 : 0) - (this.keys.KeyS || this.keys.ArrowDown ? 1 : 0) - this.touch.y, -1, 1);
+  }
+
+  getSteering() {
+    return clamp((this.keys.KeyD || this.keys.ArrowRight ? 1 : 0) - (this.keys.KeyA || this.keys.ArrowLeft ? 1 : 0) + this.touch.x, -1, 1);
+  }
+
+  updateFoot(dt) {
+    if (this.carjackState) {
+      const state = this.carjackState;
+      state.timer += dt;
+      const car = state.car;
+      const data = car?.userData.vehicle;
+      this.footSpeed = damp(this.footSpeed, 0, 14, dt);
+      if (!car?.visible || !data || data.destroyed) {
+        if (car) {
+          setVehicleDoorOpen(car, 'left', 0);
+          setVehicleDoorOpen(car, 'right', 0);
+        }
+        cancelCharacterAction(this.player, 0.08);
+        this.carjackState = null;
+        return;
+      }
+
+      // Door, grab and entry are deliberately staged. The old single 1.5s
+      // interpolation read as one rigid lunge; separating anticipation, pull
+      // and seat entry gives the action readable weight and timing.
+      const openAmount = smooth01((state.timer - 0.05) / (state.hasOccupant ? 0.28 : 0.18));
+      setVehicleDoorOpen(car, state.sideName, openAmount);
+      const approach = smooth01(state.timer / state.approachDuration);
+      const right = state.right;
+      const forward = state.forward;
+      const pullOffset = smooth01((state.timer - state.grabAt) / 0.58);
+      const enterOffset = smooth01((state.timer - state.enterAt) / state.enterDuration);
+      this.player.position.lerpVectors(state.start, state.door, approach);
+      if (state.hasOccupant && state.timer >= state.grabAt - 0.03) {
+        this.player.position.addScaledVector(right, state.side * 0.16 * pullOffset);
+        this.player.position.addScaledVector(forward, 0.11 * pullOffset);
+      }
+      if (enterOffset > 0) {
+        const seatSide = car.position.clone()
+          .addScaledVector(right, state.side * (data.config.width * 0.5 - 0.42))
+          .addScaledVector(forward, data.type === 'truck' ? 0.12 : 0.28);
+        this.player.position.lerp(seatSide, enterOffset * 0.82);
+      }
+      this.player.position.y = this.city.getGroundHeight(this.player.position.x, this.player.position.z)
+        + Math.sin(Math.min(1, enterOffset) * Math.PI) * 0.045;
+      this.player.rotation.y = dampAngle(
+        this.player.rotation.y,
+        Math.atan2(car.position.x - this.player.position.x, car.position.z - this.player.position.z),
+        14,
+        dt,
+      );
+
+      // At the apex of the pull, the arm solve follows the ejected driver so
+      // the hand stays attached instead of continuing a canned animation.
+      if (!state.grabbed && state.timer >= state.grabAt && state.hasOccupant) {
+        state.grabbed = true;
+        state.driverPulled = true;
+        state.ejectedDriver = this.ejectDriver(car, { animated: true, fromSeat: true, side: state.side });
+        this.cameraShake = Math.max(this.cameraShake, 0.045);
+      }
+
+      const entering = state.timer >= state.enterAt;
+      const motionSpeed = entering ? 1.55 : 0.34;
+      animateCharacter(this.player, motionSpeed, dt, this.elapsed, {
+        aim: false,
+        crouching: false,
+        turnRate: 0,
+      });
+
+      if (state.hasOccupant && state.timer < state.enterAt - 0.08) {
+        const reachTarget = new THREE.Vector3();
+        if (state.ejectedDriver?.visible) {
+          reachTarget.copy(state.ejectedDriver.position).add(new THREE.Vector3(0, 0.92, 0));
+        } else {
+          reachTarget.copy(car.position)
+            .addScaledVector(right, state.side * (data.config.width * 0.5 + 0.02))
+            .addScaledVector(forward, data.type === 'truck' ? 0.18 : 0.34);
+          reachTarget.y += 0.9;
+        }
+        poseCharacterReach(this.player, reachTarget, { side: 'R', bend: 0.17 });
+        const braceTarget = car.position.clone()
+          .addScaledVector(right, state.side * (data.config.width * 0.5 + 0.08))
+          .addScaledVector(forward, data.type === 'truck' ? 0.62 : 0.72);
+        braceTarget.y += 1.02;
+        poseCharacterReach(this.player, braceTarget, { side: 'L', bend: 0.12 });
+      }
+
+      this.vehicleSpeed = 0;
+      if (state.timer >= state.total) {
+        setVehicleDoorOpen(car, state.sideName, 0);
+        this.carjackState = null;
+        this.enterVehicle(car, { driverPulled: state.driverPulled });
+      }
+      return;
+    }
+    const input = this.getMoveInput(this.temp.v1);
+    const sprinting = !this.crouching && Boolean(this.keys.ShiftLeft || this.keys.ShiftRight || (this.touch.active && Math.hypot(this.touch.x, this.touch.y) > 0.78));
+    const desired = this.crouching ? 1.35 : sprinting ? PLAYER_RUN_SPEED : PLAYER_WALK_SPEED;
+    const moving = input.lengthSq() > 0.01;
+
+    const cameraForward = this.temp.forward.set(Math.sin(this.cameraYaw), 0, Math.cos(this.cameraYaw));
+    // Screen-right is the negative local X axis for this camera convention.
+    const cameraRight = this.temp.right.set(-Math.cos(this.cameraYaw), 0, Math.sin(this.cameraYaw));
+    const moveDir = this.temp.v2.set(0, 0, 0)
+      .addScaledVector(cameraForward, input.y)
+      .addScaledVector(cameraRight, input.x);
+    if (moveDir.lengthSq() > 0.001) moveDir.normalize();
+
+    const targetSpeed = moving ? desired : 0;
+    this.footSpeed = damp(this.footSpeed, targetSpeed, moving ? 8.2 : 10.5, dt);
+    const previousYaw = this.player.rotation.y;
+    if (moving) {
+      const targetYaw = this.weapon.equipped ? this.cameraYaw : Math.atan2(moveDir.x, moveDir.z);
+      this.player.rotation.y = dampAngle(this.player.rotation.y, targetYaw, this.weapon.equipped ? 10.5 : 8.8, dt);
+      this.player.position.addScaledVector(moveDir, this.footSpeed * dt);
+    } else if (this.weapon.equipped) {
+      this.player.rotation.y = dampAngle(this.player.rotation.y, this.cameraYaw, 9.5, dt);
+    }
+    const turnRate = dt > 0.0001 ? shortestAngle(previousYaw, this.player.rotation.y) / dt : 0;
+
+    let blocked = false;
+    for (const collider of this.queryColliders(this.walkingColliderIndex, this.player.position.x, this.player.position.z, 1.0)) {
+      const hit = collider.polygon
+        ? circleVsPolygon(this.player.position, 0.42, collider.polygon)
+        : circleVsAABB(this.player.position, 0.42, collider);
+      if (hit) blocked = true;
+    }
+    for (const car of this.vehicles) {
+      if (!car.visible) continue;
+      const data = car.userData.vehicle;
+      const dx = car.position.x - this.player.position.x;
+      const dz = car.position.z - this.player.position.z;
+      const reach = data.config.length * 0.5 + 1.0;
+      if (dx * dx + dz * dz > reach * reach) continue;
+      if (circleVsOBB(
+        this.player.position,
+        0.4,
+        car.position.x,
+        car.position.z,
+        data.config.width * 0.5 + 0.05,
+        data.config.length * 0.5 + 0.05,
+        car.rotation.y,
+      )) blocked = true;
+    }
+    for (const npc of this.pedestrians) {
+      if (!npc.visible || npc === this.player || npc.userData.dead || npc.userData.removed) continue;
+      const dx = this.player.position.x - npc.position.x;
+      const dz = this.player.position.z - npc.position.z;
+      const distSq = dx * dx + dz * dz;
+      if (distSq > 0.0001 && distSq < 0.58 * 0.58) {
+        const dist = Math.sqrt(distSq);
+        const push = 0.58 - dist;
+        this.player.position.x += (dx / dist) * push;
+        this.player.position.z += (dz / dist) * push;
+        blocked = true;
+      }
+    }
+    if (blocked) this.footSpeed *= 0.22;
+    this.player.position.x = clamp(this.player.position.x, this.worldBounds.minX, this.waterEdgeX - 0.4);
+    this.player.position.z = clamp(this.player.position.z, this.worldBounds.minZ, this.worldBounds.maxZ);
+
+    const ground = this.city.getGroundHeight(this.player.position.x, this.player.position.z);
+    const wasOnGround = this.onGround;
+    if (!this.onGround || this.verticalVelocity > 0) {
+      this.verticalVelocity -= 18 * dt;
+      this.player.position.y += this.verticalVelocity * dt;
+      if (this.player.position.y <= ground) {
+        this.player.position.y = ground;
+        this.verticalVelocity = 0;
+        this.onGround = true;
+        if (!wasOnGround) {
+          this.cameraShake = Math.max(this.cameraShake, 0.018);
+          this.audio.tone(92, 0.055, 'triangle', 0.016);
+        }
+      }
+    } else {
+      this.player.position.y = damp(this.player.position.y, ground, 18, dt);
+    }
+
+    animateCharacter(this.player, this.footSpeed, dt, this.elapsed, {
+      sprint: sprinting,
+      maxSpeed: PLAYER_RUN_SPEED,
+      aim: this.weapon.equipped,
+      crouching: this.crouching,
+      turnRate,
+      onFootstep: (intensity) => this.audio.footstep(intensity),
+    });
+    this.player.userData.character.walking = this.footSpeed > 0.1;
+    this.vehicleSpeed = 0;
+  }
+
+  syncMotorcycleRider(car, dt) {
+    const data = car.userData.vehicle;
+    if (!this.player || !data) return;
+    const forwardX = Math.sin(car.rotation.y);
+    const forwardZ = Math.cos(car.rotation.y);
+    this.player.position.set(
+      car.position.x - forwardX * 0.22,
+      car.position.y + 0.015,
+      car.position.z - forwardZ * 0.22,
+    );
+    this.player.rotation.set(
+      data.bodyRoot.rotation.x,
+      car.rotation.y,
+      data.bodyRoot.rotation.z,
+      'YXZ',
+    );
+    animateCharacter(this.player, 0, dt, this.elapsed, {
+      aim: false,
+      crouching: false,
+      turnRate: 0,
+    });
+  }
+
+  updateDriving(dt) {
+    const car = this.playerCar;
+    if (!car) {
+      this.mode = 'foot';
+      return;
+    }
+    const data = car.userData.vehicle;
+    const config = data.config;
+    const throttle = this.getThrottle();
+    const steering = this.getSteering();
+    const handbrake = Boolean(this.keys.Space || this.touch.brake);
+    const oldSpeed = this.vehicleSpeed;
+
+    if (throttle > 0) {
+      if (this.vehicleSpeed < 0) this.vehicleSpeed += config.brakePower * dt;
+      else this.vehicleSpeed += config.acceleration * throttle * dt;
+    } else if (throttle < 0) {
+      if (this.vehicleSpeed > 0) this.vehicleSpeed += config.brakePower * throttle * dt;
+      else this.vehicleSpeed += config.acceleration * 0.46 * throttle * dt;
+    } else {
+      this.vehicleSpeed = damp(this.vehicleSpeed, 0, handbrake ? 4.8 : 0.82, dt);
+    }
+    if (handbrake) this.vehicleSpeed = damp(this.vehicleSpeed, 0, 2.5, dt);
+    this.vehicleSpeed = clamp(this.vehicleSpeed, -config.maxSpeed * 0.34, config.maxSpeed);
+    data.speed = this.vehicleSpeed;
+    data.steering = steering;
+
+    if (Math.abs(this.vehicleSpeed) > 0.4) {
+      const turnRate = config.handling * 0.52 * clamp(Math.abs(this.vehicleSpeed) / 5, 0.16, 1.25);
+      car.rotation.y -= steering * turnRate * dt * Math.sign(this.vehicleSpeed) * (handbrake ? 1.42 : 1);
+    }
+
+    const forward = horizontalDirection(car.rotation.y, this.temp.forward);
+    const previousX = car.position.x;
+    const previousZ = car.position.z;
+    car.position.addScaledVector(forward, this.vehicleSpeed * dt);
+
+    let worldBlocked = false;
+    let vehicleContact = false;
+    const halfWidth = config.width * 0.5;
+    const halfLength = config.length * 0.5;
+
+    for (const npc of this.pedestrians) {
+      if (!npc.visible || npc.userData.dead || npc.userData.removed) continue;
+      if (npc.userData.lastVehicleHit && this.elapsed - npc.userData.lastVehicleHit < 0.7) continue;
+      const dx = npc.position.x - car.position.x;
+      const dz = npc.position.z - car.position.z;
+      const reach = halfLength + 1.25;
+      if (dx * dx + dz * dz > reach * reach) continue;
+      if (!circleVsOBB(npc.position, 0.38, car.position.x, car.position.z, halfWidth + 0.04, halfLength + 0.04, car.rotation.y)) continue;
+      const impact = Math.abs(this.vehicleSpeed);
+      if (impact < 1.8) continue;
+      npc.userData.lastVehicleHit = this.elapsed;
+      const knockback = this.temp.v3.copy(forward).multiplyScalar(Math.max(3, impact));
+      if (impact > 4.2) this.damagePedestrian(npc, 250, 'vehicle', knockback);
+      else this.damagePedestrian(npc, impact * 16, 'vehicle', knockback);
+      this.vehicleSpeed *= 0.965;
+      this.cameraShake = Math.max(this.cameraShake, Math.min(0.22, impact * 0.014));
+    }
+
+    for (const other of this.vehicles) {
+      if (other === car || !other.visible) continue;
+      const otherData = other.userData.vehicle;
+      const reach = halfLength + otherData.config.length * 0.5 + 2;
+      const dx = other.position.x - car.position.x;
+      const dz = other.position.z - car.position.z;
+      if (dx * dx + dz * dz > reach * reach) continue;
+      const hit = obbVsOBB(
+        { centerX: car.position.x, centerZ: car.position.z, halfWidth, halfLength, yaw: car.rotation.y },
+        {
+          centerX: other.position.x,
+          centerZ: other.position.z,
+          halfWidth: otherData.config.width * 0.5,
+          halfLength: otherData.config.length * 0.5,
+          yaw: other.rotation.y,
+        },
+      );
+      if (!hit) continue;
+      const slam = Math.abs(this.vehicleSpeed);
+      const push = hit.depth + 0.025;
+      const playerShare = clamp(otherData.config.mass / (otherData.config.mass + config.mass), 0.24, 0.72);
+      car.position.x -= hit.normalX * push * playerShare;
+      car.position.z -= hit.normalZ * push * playerShare;
+      other.position.x += hit.normalX * push * (1 - playerShare);
+      other.position.z += hit.normalZ * push * (1 - playerShare);
+      if (slam > 1.2) {
+        const transfer = clamp(
+          slam * clamp(config.mass / (config.mass + otherData.config.mass), 0.28, 0.82) * 0.72,
+          1.2,
+          12,
+        );
+        otherData.impactVelocity.x += hit.normalX * transfer;
+        otherData.impactVelocity.z += hit.normalZ * transfer;
+        const sideImpulse = hit.normalX * forward.z - hit.normalZ * forward.x;
+        otherData.impactSpin = clamp((otherData.impactSpin ?? 0) + sideImpulse * transfer * 0.035, -0.9, 0.9);
+      }
+      if (slam > 4.2 && this.elapsed - data.lastCollisionTime > 0.3) {
+        data.lastCollisionTime = this.elapsed;
+        const impactPoint = new THREE.Vector3(
+          (car.position.x + other.position.x) * 0.5,
+          (car.position.y + other.position.y) * 0.5 + 0.62,
+          (car.position.z + other.position.z) * 0.5,
+        );
+        this.audio.tone(clamp(138 - slam * 2.2, 62, 112), 0.11, 'square', 0.026);
+        this.damageVehicle(car, slam * 0.9, 'impact', impactPoint);
+        this.damageVehicle(other, slam * 1.15, 'impact', impactPoint);
+      }
+      // Traffic keeps enough momentum to clear the contact instead of becoming
+      // a stationary invisible wall after the first bumper tap.
+      otherData.speed = Math.min(otherData.speed, slam > 5 ? 2.2 : 3.6);
+      other.userData.staggerUntil = this.elapsed + 0.32;
+      if (other.userData.route?.path) {
+        other.userData.route.progress = closestPathProgress(other.userData.route.path, other.position.x, other.position.z).progress;
+        other.userData.route.currentSpeed = Math.max(1.1, otherData.speed);
+      } else if (other.userData.route) {
+        other.userData.route.along = other.userData.route.axis === 'z' ? other.position.z : other.position.x;
+      }
+      this.vehicleSpeed *= slam > 5.5 ? 0.28 : 0.58;
+      data.speed = this.vehicleSpeed;
+      car.userData.collisionGraceUntil = this.elapsed + 0.12;
+      vehicleContact = true;
+    }
+
+    for (const collider of this.queryColliders(this.drivingColliderIndex, car.position.x, car.position.z, halfLength + 2.2)) {
+      const hit = collider.polygon
+        ? obbVsPolygon(car.position.x, car.position.z, halfWidth, halfLength, car.rotation.y, collider.polygon)
+        : obbVsAABB(car.position.x, car.position.z, halfWidth, halfLength, car.rotation.y, collider);
+      if (!hit) continue;
+      // A fast frame can step the vehicle over a thin facade before overlap is
+      // tested. If the previous center was clear, revert that whole step rather
+      // than resolving from inside the building (which could pop the car through).
+      const previousHit = collider.polygon
+        ? obbVsPolygon(previousX, previousZ, halfWidth, halfLength, car.rotation.y, collider.polygon)
+        : obbVsAABB(previousX, previousZ, halfWidth, halfLength, car.rotation.y, collider);
+      if (!previousHit) {
+        car.position.x = previousX;
+        car.position.z = previousZ;
+        worldBlocked = true;
+        continue;
+      }
+      car.position.x -= hit.normalX * (hit.depth + 0.018);
+      car.position.z -= hit.normalZ * (hit.depth + 0.018);
+      // The contact normal points from the wall toward the car. Only cancel
+      // velocity when we are still pushing into the surface; reversing or
+      // steering away must be allowed to separate instead of resetting to zero
+      // every frame and feeling like an invisible parking brake.
+      const intoSurface = this.vehicleSpeed * (forward.x * hit.normalX + forward.z * hit.normalZ);
+      if (intoSurface < -0.01) worldBlocked = true;
+    }
+
+    if (worldBlocked) {
+      const impact = Math.abs(this.vehicleSpeed);
+      // At parking speeds a wall should simply stop the car. The old fixed
+      // reverse impulse bounced the player back and made tight spaces feel stuck.
+      this.vehicleSpeed = impact > 3.2 ? -Math.min(2.4, impact * 0.16) : 0;
+      data.speed = this.vehicleSpeed;
+      car.userData.worldCollisionUntil = this.elapsed + 0.14;
+      if (impact > 4.5 && this.elapsed - data.lastCollisionTime > 0.45) {
+        data.lastCollisionTime = this.elapsed;
+        this.cameraShake = Math.min(0.65, impact * 0.027);
+        this.damageFlash = Math.min(1, impact * 0.06);
+        this.audio.tone(clamp(132 - impact * 2, 58, 108), 0.1, 'square', 0.024);
+        this.damageVehicle(
+          car,
+          impact * 1.15,
+          'impact',
+          new THREE.Vector3(car.position.x, car.position.y + 0.62, car.position.z),
+        );
+        if (impact > 6.5) {
+          this.health = clamp(this.health - impact * 0.44, 0, 100);
+          this.audio.tone(70, 0.12, 'square', 0.05);
+        }
+      }
+    }
+
+    if (car.position.x > this.waterEdgeX - 1.0) {
+      car.position.x = this.waterEdgeX - 1.0;
+      this.vehicleSpeed *= -0.16;
+      this.cameraShake = Math.max(this.cameraShake, 0.12);
+    }
+    if (car.position.x < this.worldBounds.minX || car.position.z < this.worldBounds.minZ || car.position.z > this.worldBounds.maxZ) {
+      car.position.x = clamp(car.position.x, this.worldBounds.minX, this.waterEdgeX - 1.0);
+      car.position.z = clamp(car.position.z, this.worldBounds.minZ, this.worldBounds.maxZ);
+      this.vehicleSpeed *= -0.2;
+    }
+    car.position.y = damp(car.position.y, this.city.getGroundHeight(car.position.x, car.position.z), 12, dt);
+    updateVehicleVisual(car, this.vehicleSpeed, steering, dt, throttle < 0 || handbrake);
+    this.effects?.updateDrivingEffects(car, {
+      speed: this.vehicleSpeed,
+      steering,
+      throttle,
+      handbrake,
+      dt,
+    });
+    if (data.type === 'motorcycle') this.syncMotorcycleRider(car, dt);
+    if ((vehicleContact || worldBlocked) && Math.abs(oldSpeed) > 12 && Math.abs(this.vehicleSpeed - oldSpeed) > 3) {
+      this.cameraShake = Math.max(this.cameraShake, 0.08);
+    }
+
+    if (this.health <= 0) this.respawn('WASTED');
+  }
+
+  updateHeroVehicleLod() {
+    for (const car of this.vehicles) {
+      const detail = car.userData.vehicle.heroDetails;
+      if (!detail) continue;
+      const distanceSq = car.position.distanceToSquared(this.camera.position);
+      detail.visible = car.visible && !car.userData.vehicle.destroyed && distanceSq < 92 * 92;
+    }
+  }
+
+  applyVehicleImpact(car, data, dt) {
+    const velocity = data.impactVelocity;
+    if (!velocity) return;
+    if (velocity.lengthSq() < 0.0025) {
+      velocity.set(0, 0, 0);
+      data.impactSpin = 0;
+      return;
+    }
+    car.position.x += velocity.x * dt;
+    car.position.z += velocity.z * dt;
+    car.rotation.y += (data.impactSpin ?? 0) * dt;
+    car.position.y = this.city.getGroundHeight(car.position.x, car.position.z);
+    velocity.multiplyScalar(Math.exp(-3.35 * dt));
+    data.impactSpin = (data.impactSpin ?? 0) * Math.exp(-4.6 * dt);
+  }
+
+  updatePathTraffic(car, data, route, dt) {
+    const sample = samplePath(route.path, route.progress);
+    const direction = route.direction ?? 1;
+    const forwardX = sample.dx * direction;
+    const forwardZ = sample.dz * direction;
+    const targetPoint = this.mode === 'vehicle' && this.playerCar ? this.playerCar.position : this.player.position;
+    const px = targetPoint.x - car.position.x;
+    const pz = targetPoint.z - car.position.z;
+    const ahead = px * forwardX + pz * forwardZ;
+    const lateral = Math.abs(px * forwardZ - pz * forwardX);
+    let targetSpeed = route.speed;
+    if (ahead > 0 && ahead < 9 && lateral < 2.8) targetSpeed = 0;
+
+    for (const other of this.vehicles) {
+      if (other === car || !other.visible || other.userData.staggerUntil > this.elapsed) continue;
+      const ox = other.position.x - car.position.x;
+      const oz = other.position.z - car.position.z;
+      const otherAhead = ox * forwardX + oz * forwardZ;
+      const otherLateral = Math.abs(ox * forwardZ - oz * forwardX);
+      if (otherAhead > 0 && otherAhead < 9.5 && otherLateral < 2.15) {
+        targetSpeed = 0;
+        break;
+      }
+    }
+
+    route.currentSpeed = damp(route.currentSpeed ?? route.speed, targetSpeed, targetSpeed < route.currentSpeed ? 7.5 : 2.2, dt);
+    data.brakeIntensity = targetSpeed < 0.65 ? 0.95 : targetSpeed < route.speed * 0.7 ? 0.52 : 0.22;
+    const nextProgress = route.progress + direction * route.currentSpeed * dt;
+    // OSM road polylines are open segments. Wrapping from the end back to
+    // progress 0 teleported traffic to the same endpoint and made the
+    // separation pass shove older cars aside. Ping-pong at the endpoints keeps
+    // each vehicle on its own route and avoids both pile-ups and starvation.
+    if (nextProgress >= route.length) {
+      route.progress = route.length;
+      route.direction = -1;
+    } else if (nextProgress <= 0) {
+      route.progress = 0;
+      route.direction = 1;
+    } else {
+      route.progress = nextProgress;
+    }
+    const next = samplePath(route.path, route.progress);
+    const nx = Math.cos(next.yaw);
+    const nz = -Math.sin(next.yaw);
+    car.position.x = next.x - nx * route.laneOffset;
+    car.position.z = next.z - nz * route.laneOffset;
+    car.position.y = this.city.getGroundHeight(car.position.x, car.position.z);
+    car.rotation.y = next.yaw + ((route.direction ?? 1) < 0 ? Math.PI : 0);
+    this.applyVehicleImpact(car, data, dt);
+    updateVehicleVisual(car, route.currentSpeed, 0, dt);
+  }
+
+  updateTraffic(dt) {
+    for (const car of this.vehicles) {
+      if (car === this.playerCar) continue;
+      const data = car.userData.vehicle;
+      if (data.destroyed) {
+        updateVehicleVisual(car, 0, 0, dt);
+        if (data.driver) data.driver.visible = false;
+        continue;
+      }
+      if (data.chasing) {
+        this.applyVehicleImpact(car, data, dt);
+        continue;
+      }
+      const cameraDx = car.position.x - this.camera.position.x;
+      const cameraDz = car.position.z - this.camera.position.z;
+      const cameraDistanceSq = cameraDx * cameraDx + cameraDz * cameraDz;
+      if (car !== this.playerCar && !car.userData.police && cameraDistanceSq > 190 * 190) {
+        car.visible = false;
+        continue;
+      }
+      car.visible = true;
+      const wheelDetail = cameraDistanceSq < 105 * 105;
+      for (const wheel of data.wheels) wheel.steer.visible = wheelDetail;
+      if (data.driver) data.driver.visible = !data.destroyed && !car.userData.driverEjected && cameraDistanceSq < 72 * 72;
+      const route = car.userData.route;
+      if (car.userData.staggerUntil && car.userData.staggerUntil > this.elapsed) {
+        this.applyVehicleImpact(car, data, dt);
+        updateVehicleVisual(car, 0, 0, dt);
+        continue;
+      }
+      if (!route) {
+        this.applyVehicleImpact(car, data, dt);
+        if (car.userData.police) updateVehicleVisual(car, 0, 0, dt);
+        continue;
+      }
+      if (route.path) {
+        this.updatePathTraffic(car, data, route, dt);
+        continue;
+      }
+      const forwardX = route.axis === 'z' ? 0 : route.dir;
+      const forwardZ = route.axis === 'z' ? route.dir : 0;
+      const targetPoint = this.mode === 'vehicle' && this.playerCar ? this.playerCar.position : this.player.position;
+      const px = targetPoint.x - car.position.x;
+      const pz = targetPoint.z - car.position.z;
+      const ahead = px * forwardX + pz * forwardZ;
+      const lateral = Math.abs(px * forwardZ - pz * forwardX);
+      let targetSpeed = route.speed;
+      if (ahead > 0 && ahead < 9 && lateral < 2.4) targetSpeed = 0;
+
+      for (const other of this.vehicles) {
+        if (other === car || !other.visible || other.userData.staggerUntil > this.elapsed) continue;
+        const ox = other.position.x - car.position.x;
+        const oz = other.position.z - car.position.z;
+        const otherAhead = ox * forwardX + oz * forwardZ;
+        const otherLateral = Math.abs(ox * forwardZ - oz * forwardX);
+        if (otherAhead > 0 && otherAhead < 10 && otherLateral < 1.9) {
+          targetSpeed = 0;
+          break;
+        }
+      }
+      let blockedDistance = false;
+      for (const other of this.vehicles) {
+        if (other === car || !other.visible) continue;
+        const ox = other.position.x - car.position.x;
+        const oz = other.position.z - car.position.z;
+        if (ox * ox + oz * oz < 6.0 * 6.0) {
+          blockedDistance = true;
+          break;
+        }
+      }
+      if (blockedDistance) targetSpeed = 0;
+
+      const alongPosition = route.axis === 'z' ? car.position.z : car.position.x;
+      let intersection = null;
+      let intersectionDistance = Infinity;
+      for (const cross of this.city.roadCenters ?? []) {
+        const signedDistance = (cross - alongPosition) * route.dir;
+        if (signedDistance > -5.5 && signedDistance < 16 && signedDistance < intersectionDistance) {
+          intersection = cross;
+          intersectionDistance = signedDistance;
+        }
+      }
+      if (intersection !== null) {
+        const key = route.axis === 'z' ? `${route.center}:${intersection}` : `${intersection}:${route.center}`;
+        const holder = this.intersectionReservations.get(key);
+        if (holder && holder !== car && this.elapsed - holder.userData.reservationTime < 7.5) {
+          targetSpeed = 0;
+        } else {
+          this.intersectionReservations.set(key, car);
+          car.userData.reservationKey = key;
+          car.userData.reservationTime = this.elapsed;
+        }
+      }
+      if (car.userData.reservationKey) {
+        const [ix, iz] = car.userData.reservationKey.split(':').map(Number);
+        const cross = route.axis === 'z' ? iz : ix;
+        const passed = (alongPosition - cross) * route.dir;
+        if (passed > 7 || intersection === null) {
+          this.intersectionReservations.delete(car.userData.reservationKey);
+          car.userData.reservationKey = null;
+        }
+      }
+
+      route.currentSpeed = damp(route.currentSpeed ?? route.speed, targetSpeed, targetSpeed < route.currentSpeed ? 7 : 2.4, dt);
+      data.brakeIntensity = targetSpeed < 0.7 ? 0.95 : targetSpeed < route.speed * 0.7 ? 0.52 : 0.22;
+      route.along += route.dir * route.currentSpeed * dt;
+      if (route.along > 318) route.along = -318;
+      if (route.along < -318) route.along = 318;
+      if (route.axis === 'z') {
+        car.position.set(route.center + route.offset, car.position.y, route.along);
+        car.rotation.y = route.dir > 0 ? 0 : Math.PI;
+      } else {
+        car.position.set(route.along, car.position.y, route.center + route.offset);
+        car.rotation.y = route.dir > 0 ? Math.PI / 2 : -Math.PI / 2;
+      }
+      car.position.y = this.city.getGroundHeight(car.position.x, car.position.z);
+      this.applyVehicleImpact(car, data, dt);
+      updateVehicleVisual(car, route.currentSpeed, 0, dt);
+    }
+
+    // Include the player in the dynamic separation pass as well. Without
+    // this, police and path traffic can slide through the player's car for a
+    // frame, which lets the chase camera clip inside their light bars.
+    const traffic = this.vehicles.filter((vehicle) => vehicle.visible && (vehicle === this.playerCar || vehicle.userData.route));
+    for (let i = 0; i < traffic.length; i += 1) {
+      const a = traffic[i];
+      const aData = a.userData.vehicle;
+      for (let j = i + 1; j < traffic.length; j += 1) {
+        const b = traffic[j];
+        const bData = b.userData.vehicle;
+        const dx = b.position.x - a.position.x;
+        const dz = b.position.z - a.position.z;
+        if (dx * dx + dz * dz > 8 * 8) continue;
+        if (
+          (a === this.playerCar && this.elapsed < (a.userData.collisionGraceUntil ?? 0))
+          || (b === this.playerCar && this.elapsed < (b.userData.collisionGraceUntil ?? 0))
+        ) continue;
+        const hit = obbVsOBB(
+          { centerX: a.position.x, centerZ: a.position.z, halfWidth: aData.config.width * 0.5, halfLength: aData.config.length * 0.5, yaw: a.rotation.y },
+          { centerX: b.position.x, centerZ: b.position.z, halfWidth: bData.config.width * 0.5, halfLength: bData.config.length * 0.5, yaw: b.rotation.y },
+        );
+        if (!hit) continue;
+        const push = Math.min(0.24, hit.depth * 0.5 + 0.018);
+        if (a !== this.playerCar) {
+          a.position.x -= hit.normalX * push;
+          a.position.z -= hit.normalZ * push;
+          aData.speed = Math.min(aData.speed, 2.8);
+        }
+        if (b !== this.playerCar) {
+          b.position.x += hit.normalX * push;
+          b.position.z += hit.normalZ * push;
+          bData.speed = Math.min(bData.speed, 2.8);
+        }
+        a.userData.staggerUntil = Math.max(a.userData.staggerUntil ?? 0, this.elapsed + 0.22);
+        b.userData.staggerUntil = Math.max(b.userData.staggerUntil ?? 0, this.elapsed + 0.22);
+        if (a.userData.route) {
+          if (a.userData.route.path) {
+            a.userData.route.progress = closestPathProgress(a.userData.route.path, a.position.x, a.position.z).progress;
+          } else {
+            a.userData.route.along = a.userData.route.axis === 'z' ? a.position.z : a.position.x;
+          }
+          a.userData.route.currentSpeed = Math.max(1.0, Math.min(a.userData.route.currentSpeed ?? 1, 2.8));
+        }
+        if (b.userData.route) {
+          if (b.userData.route.path) {
+            b.userData.route.progress = closestPathProgress(b.userData.route.path, b.position.x, b.position.z).progress;
+          } else {
+            b.userData.route.along = b.userData.route.axis === 'z' ? b.position.z : b.position.x;
+          }
+          b.userData.route.currentSpeed = Math.max(1.0, Math.min(b.userData.route.currentSpeed ?? 1, 2.8));
+        }
+      }
+    }
+  }
+
+  resumePedestrianWalk(npc) {
+    const start = npc.position.clone();
+    const forwardX = Math.sin(npc.rotation.y);
+    const forwardZ = Math.cos(npc.rotation.y);
+    const rightX = Math.cos(npc.rotation.y);
+    const rightZ = -Math.sin(npc.rotation.y);
+    const side = 3.2 + this.rng() * 2.4;
+    const ahead = 4.5 + this.rng() * 3.5;
+    const safePoint = (x, z) => [
+      clamp(x, this.worldBounds.minX + 2, this.waterEdgeX - 2),
+      clamp(z, this.worldBounds.minZ + 2, this.worldBounds.maxZ - 2),
+    ];
+    const points = [
+      safePoint(start.x, start.z),
+      safePoint(start.x + rightX * side, start.z + rightZ * side),
+      safePoint(start.x + rightX * side + forwardX * ahead, start.z + rightZ * side + forwardZ * ahead),
+      safePoint(start.x + forwardX * ahead, start.z + forwardZ * ahead),
+    ];
+    npc.userData.route = {
+      points,
+      index: 1,
+      length: pathLength(points),
+      progress: 0,
+      direction: 1,
+    };
+    npc.userData.walkSpeed = 0.88 + this.rng() * 0.5;
+    npc.userData.behavior = {
+      pauseTimer: 0.65 + this.rng() * 0.8,
+      nextPauseAt: this.elapsed + 4 + this.rng() * 7,
+      scanPhase: this.rng() * Math.PI * 2,
+    };
+    npc.userData.flee = null;
+    npc.userData.removed = false;
+    npc.visible = true;
+    npc.position.y = this.city.getGroundHeight(npc.position.x, npc.position.z);
+  }
+
+  isWorldPointVisible(x, z, padding = 1.0) {
+    if (!this.camera) return true;
+    const point = this.temp.v3.set(x, this.city.getGroundHeight(x, z) + 1.0, z).project(this.camera);
+    return point.z >= -1 && point.z <= 1
+      && Math.abs(point.x) <= padding
+      && Math.abs(point.y) <= padding;
+  }
+
+  ambientSpawnClear(x, z, radius, ignored = null) {
+    const radiusSq = radius * radius;
+    for (const car of this.vehicles) {
+      if (car === ignored || car === this.playerCar || car.userData.vehicle.destroyed) continue;
+      const dx = car.position.x - x;
+      const dz = car.position.z - z;
+      if (dx * dx + dz * dz < radiusSq) return false;
+    }
+    for (const npc of this.pedestrians) {
+      if (npc === ignored || npc.userData.dead || npc.userData.removed) continue;
+      const dx = npc.position.x - x;
+      const dz = npc.position.z - z;
+      if (dx * dx + dz * dz < Math.min(radiusSq, 12)) return false;
+    }
+    return true;
+  }
+
+  pickAmbientRoute(routes, focus, minDistance, maxDistance, accept = null) {
+    if (!routes?.length) return null;
+    // Reject on-camera placements and occupied lanes. Recycling a hidden car
+    // must happen behind the camera or well outside the view cone, otherwise it
+    // reads as the same vehicle popping into the world at one fixed spot.
+    for (let attempt = 0; attempt < 48; attempt += 1) {
+      const route = routes[Math.floor(this.rng() * routes.length)];
+      const length = route.length ?? pathLength(route.points);
+      if (length < 8) continue;
+      const progress = randRange(this.rng, 3, Math.max(4, length - 3));
+      const sample = samplePath(route.points, progress);
+      const distance = Math.hypot(sample.x - focus.x, sample.z - focus.z);
+      if (distance < minDistance || distance > maxDistance) continue;
+      if (this.isWorldPointVisible(sample.x, sample.z, 1.08)) continue;
+      if (accept && !accept(route, sample, length, progress)) continue;
+      return { route, length, progress, sample };
+    }
+    return null;
+  }
+
+  updateAmbientPopulation(dt) {
+    this.ambientAccumulator += dt;
+    if (this.ambientAccumulator < 0.85) return;
+    this.ambientAccumulator = 0;
+    if (!this.city || !this.player) return;
+    const focus = this.mode === 'vehicle' && this.playerCar ? this.playerCar.position : this.player.position;
+
+    const pedestrianRoutes = this.city.pedestrianRoutes ?? [];
+    const nearPedestrians = this.pedestrians.reduce((count, npc) => {
+      if (npc.userData.dead || npc.userData.removed) return count;
+      const dx = npc.position.x - focus.x;
+      const dz = npc.position.z - focus.z;
+      return count + (dx * dx + dz * dz < 92 * 92 ? 1 : 0);
+    }, 0);
+    let pedestrianBudget = Math.min(4, Math.max(0, 12 - nearPedestrians));
+    if (pedestrianBudget > 0) {
+      const candidates = this.pedestrians.filter((npc) => {
+        if (npc.visible || npc.userData.dead || npc.userData.removed || npc.userData.flee || npc.userData.carjackEject) return false;
+        const dx = npc.position.x - this.camera.position.x;
+        const dz = npc.position.z - this.camera.position.z;
+        return dx * dx + dz * dz > 140 * 140;
+      });
+      for (const npc of candidates) {
+        if (pedestrianBudget <= 0) break;
+        const placement = this.pickAmbientRoute(pedestrianRoutes, focus, 26, 105,
+          (_route, sample) => this.ambientSpawnClear(sample.x, sample.z, 3.1, npc));
+        if (!placement) continue;
+        const { route, length, progress, sample } = placement;
+        const direction = this.rng() > 0.5 ? 1 : -1;
+        npc.position.set(sample.x, this.city.getGroundHeight(sample.x, sample.z), sample.z);
+        npc.rotation.y = sample.yaw + (direction < 0 ? Math.PI : 0);
+        npc.userData.route = { path: route.points, length, progress, direction };
+        npc.userData.walkSpeed = 0.88 + this.rng() * 0.58;
+        npc.userData.phase = this.rng() * 10;
+        npc.userData.behavior = null;
+        npc.userData.flee = null;
+        npc.userData.carjackEject = null;
+        npc.userData.health = 100;
+        npc.userData.dead = false;
+        npc.userData.removed = false;
+        npc.visible = false;
+        cancelCharacterAction(npc, 0.08);
+        pedestrianBudget -= 1;
+      }
+    }
+
+    const trafficRoutes = this.city.trafficRoutes ?? [];
+    const nearTraffic = this.vehicles.reduce((count, car) => {
+      if (car === this.playerCar || car.userData.parked || car.userData.police || car.userData.vehicle.destroyed) return count;
+      const dx = car.position.x - focus.x;
+      const dz = car.position.z - focus.z;
+      return count + (dx * dx + dz * dz < 175 * 175 ? 1 : 0);
+    }, 0);
+    let trafficBudget = Math.min(2, Math.max(0, 9 - nearTraffic));
+    if (trafficBudget > 0) {
+      const candidates = this.vehicles.filter((car) => {
+        if (car === this.playerCar || car.userData.parked || car.userData.police) return false;
+        if (car.visible) return false;
+        const data = car.userData.vehicle;
+        if (data.destroyed || data.chasing || car.userData.driverEjected) return false;
+        if ((car.userData.ambientCooldown ?? 0) > this.elapsed) return false;
+        const dx = car.position.x - this.camera.position.x;
+        const dz = car.position.z - this.camera.position.z;
+        return dx * dx + dz * dz > 245 * 245;
+      });
+      for (const car of candidates) {
+        if (trafficBudget <= 0) break;
+        const placement = this.pickAmbientRoute(trafficRoutes, focus, 58, 172, (_route, sample) => {
+          const laneOffset = this.rng() > 0.5 ? 2.25 : -2.25;
+          const nx = Math.cos(sample.yaw);
+          const nz = -Math.sin(sample.yaw);
+          sample.laneOffset = laneOffset;
+          sample.spawnX = sample.x - nx * laneOffset;
+          sample.spawnZ = sample.z - nz * laneOffset;
+          return !this.isWorldPointVisible(sample.spawnX, sample.spawnZ, 1.08)
+            && this.ambientSpawnClear(sample.spawnX, sample.spawnZ, 13.5, car);
+        });
+        if (!placement) continue;
+        const { route, length, progress, sample } = placement;
+        const laneOffset = sample.laneOffset;
+        car.position.set(
+          sample.spawnX,
+          this.city.getGroundHeight(sample.spawnX, sample.spawnZ),
+          sample.spawnZ,
+        );
+        car.rotation.y = sample.yaw;
+        car.userData.traffic = true;
+        car.userData.parked = false;
+        car.userData.staggerUntil = 0;
+        car.userData.collisionGraceUntil = 0;
+        car.userData.route = {
+          path: route.points,
+          length,
+          progress,
+          direction: 1,
+          laneOffset,
+          speed: 7 + this.rng() * 6,
+          currentSpeed: 7 + this.rng() * 6,
+        };
+        car.userData.vehicle.speed = car.userData.route.speed;
+        car.userData.vehicle.brakeIntensity = 0.22;
+        car.userData.ambientCooldown = this.elapsed + 18 + this.rng() * 14;
+        car.visible = false;
+        trafficBudget -= 1;
+      }
+    }
+  }
+
+  updatePedestrians(dt) {
+    for (const npc of this.pedestrians) {
+      if (npc.userData.removed) continue;
+      if (!Number.isFinite(npc.position.x) || !Number.isFinite(npc.position.z)) {
+        npc.position.copy(this.city.spawn);
+        npc.userData.route = null;
+        npc.userData.flee = null;
+        npc.userData.behavior = null;
+        npc.userData.removed = false;
+        npc.visible = false;
+        continue;
+      }
+      if (npc.userData.dead) {
+        this.updateDeadPedestrian(npc, dt);
+        continue;
+      }
+      if (npc.userData.carjackEject) {
+        const eject = npc.userData.carjackEject;
+        eject.elapsed += dt;
+        const t = clamp(eject.elapsed / eject.duration, 0, 1);
+        const eased = t * t * (3 - 2 * t);
+        npc.position.lerpVectors(eject.from, eject.to, eased);
+        npc.position.y = this.city.getGroundHeight(npc.position.x, npc.position.z)
+          + Math.sin(t * Math.PI) * 0.32 + (t > 0.68 ? Math.sin((t - 0.68) / 0.32 * Math.PI) * 0.04 : 0);
+        npc.rotation.y = dampAngle(npc.rotation.y, Math.atan2(eject.direction.x, eject.direction.z), 12, dt);
+        npc.visible = true;
+        animateCharacter(npc, 0, dt, this.elapsed, { lookYaw: 0 });
+        const npcRig = npc.userData.rig;
+        if (npcRig?.visual) {
+          npcRig.visual.rotation.z = Math.sin(t * Math.PI) * -0.62 * eject.tumbleSign;
+          npcRig.visual.rotation.x = Math.sin(t * Math.PI) * 0.18;
+        }
+        if (t >= 1) {
+          npc.userData.carjackEject = null;
+          npc.userData.flee = { timer: 3.8, direction: eject.direction.clone() };
+          npc.position.y = this.city.getGroundHeight(npc.position.x, npc.position.z);
+          if (npcRig?.visual) {
+            npcRig.visual.rotation.z = 0;
+            npcRig.visual.rotation.x = 0;
+          }
+          cancelCharacterAction(npc, 0.1);
+        }
+        continue;
+      }
+      const dxCamera = npc.position.x - this.camera.position.x;
+      const dzCamera = npc.position.z - this.camera.position.z;
+      const nearCamera = dxCamera * dxCamera + dzCamera * dzCamera < 96 * 96;
+      let speed = 0;
+      let facing = null;
+
+      if (npc.userData.flee) {
+        npc.userData.flee.timer -= dt;
+        const dir = npc.userData.flee.direction;
+        npc.position.addScaledVector(dir, dt * 3.4);
+        facing = Math.atan2(dir.x, dir.z);
+        speed = 3.4;
+        if (npc.userData.flee.timer <= 0) {
+          this.resumePedestrianWalk(npc);
+          continue;
+        }
+      } else {
+        const route = npc.userData.route;
+        const behavior = npc.userData.behavior ?? (npc.userData.behavior = {
+          pauseTimer: 0,
+          nextPauseAt: this.elapsed + 6 + Math.abs(Math.sin(npc.userData.phase ?? npc.position.x * 0.03)) * 14,
+          scanPhase: (npc.userData.phase ?? 0) * 0.8,
+        });
+        behavior.pauseTimer = Math.max(0, behavior.pauseTimer - dt);
+        if (route && behavior.pauseTimer <= 0 && this.elapsed >= behavior.nextPauseAt) {
+          behavior.pauseTimer = 1.5 + Math.abs(Math.sin(behavior.scanPhase + this.elapsed * 0.13)) * 3.2;
+          behavior.nextPauseAt = this.elapsed + behavior.pauseTimer + 7 + Math.abs(Math.cos(behavior.scanPhase)) * 13;
+        }
+        const paused = behavior.pauseTimer > 0;
+        if (paused) {
+          speed = 0;
+          facing = npc.rotation.y + Math.sin(this.elapsed * 0.45 + behavior.scanPhase) * 0.002;
+          npc.position.y = damp(npc.position.y, this.city.getGroundHeight(npc.position.x, npc.position.z), 10, dt);
+        } else if (route?.path) {
+          const dir = route.direction;
+          const walkSpeed = npc.userData.walkSpeed;
+          route.progress += dir * walkSpeed * dt;
+          if (route.progress >= route.length) {
+            route.progress = route.length - 0.01;
+            route.direction = -1;
+          } else if (route.progress <= 0) {
+            route.progress = 0.01;
+            route.direction = 1;
+          }
+          const walk = samplePath(route.path, route.progress);
+          npc.position.x = walk.x;
+          npc.position.z = walk.z;
+          npc.position.y = damp(npc.position.y, this.city.getGroundHeight(walk.x, walk.z), 10, dt);
+          facing = walk.yaw + (route.direction < 0 ? Math.PI : 0);
+          speed = walkSpeed;
+        } else if (route) {
+          const target = route.points[route.index];
+          const targetX = Array.isArray(target) ? target[0] : target.x;
+          const targetZ = Array.isArray(target) ? target[1] : target.z;
+          const dx = targetX - npc.position.x;
+          const dz = targetZ - npc.position.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist < 1.25) {
+            route.index = (route.index + 1) % route.points.length;
+          } else {
+            speed = npc.userData.walkSpeed;
+            const dirX = dx / dist;
+            const dirZ = dz / dist;
+            npc.position.x += dirX * speed * dt;
+            npc.position.z += dirZ * speed * dt;
+            npc.position.y = damp(npc.position.y, this.city.getGroundHeight(npc.position.x, npc.position.z), 10, dt);
+            facing = Math.atan2(dirX, dirZ);
+          }
+        }
+      }
+
+      if (facing !== null) npc.rotation.y = dampAngle(npc.rotation.y, facing, 8, dt);
+      npc.visible = nearCamera;
+      if (nearCamera) {
+        const playerRef = this.mode === 'vehicle' && this.playerCar ? this.playerCar.position : this.player.position;
+        const toPlayerX = playerRef.x - npc.position.x;
+        const toPlayerZ = playerRef.z - npc.position.z;
+        const playerDistance = Math.hypot(toPlayerX, toPlayerZ);
+        const lookYaw = playerDistance < 11
+          ? clamp(shortestAngle(npc.rotation.y, Math.atan2(toPlayerX, toPlayerZ)), -0.65, 0.65)
+          : 0;
+        animateCharacter(npc, speed, dt, this.elapsed, { lookYaw });
+      }
+    }
+  }
+
+  damagePedestrian(npc, amount, source = 'gun', impulse = null) {
+    if (!npc || npc.userData.dead || npc.userData.removed) return;
+    npc.userData.health = Math.max(0, (npc.userData.health ?? 100) - amount);
+    if (npc.userData.health <= 0) {
+      this.killPedestrian(npc, source, impulse);
+      return;
+    }
+    const knockback = impulse ? impulse.clone() : new THREE.Vector3(0, 0, 1);
+    knockback.y = 0;
+    if (knockback.lengthSq() < 0.01) knockback.set(0, 0, 1);
+    knockback.normalize();
+    npc.userData.flee = { timer: 5.2, direction: knockback };
+    npc.userData.hitTimer = 0.38;
+    playCharacterAction(npc, 'Hit', { fade: 0.04, timeScale: 1.15 });
+    this.cameraShake = Math.max(this.cameraShake, 0.025);
+  }
+
+  killPedestrian(npc, source = 'gun', impulse = null) {
+    if (!npc || npc.userData.dead) return;
+    npc.userData.dead = true;
+    npc.userData.health = 0;
+    npc.userData.route = null;
+    npc.userData.flee = null;
+    npc.userData.behavior = null;
+    const knockback = impulse ? impulse.clone() : new THREE.Vector3(0, 0, 1);
+    knockback.y = 0;
+    if (knockback.lengthSq() < 0.01) knockback.set(0, 0, 1);
+    const vehicleHit = source === 'vehicle';
+    const strength = Math.min(13, knockback.length() + (vehicleHit ? 3 : 0));
+    npc.userData.death = {
+      age: 0,
+      vx: knockback.x * 0.42,
+      vz: knockback.z * 0.42,
+      vy: vehicleHit ? 1.9 + Math.min(2.2, strength * 0.18) : 0.7,
+      roll: 0,
+      pitch: 0,
+      animated: true,
+    };
+    npc.rotation.x = 0;
+    npc.rotation.z = 0;
+    playCharacterAction(npc, 'Death', { fade: 0.07, hold: true, timeScale: 1 });
+    const ground = this.city.getGroundHeight(npc.position.x, npc.position.z);
+    if (!this.bloodMaterial) {
+      this.bloodMaterial = new THREE.MeshBasicMaterial({
+        color: 0x2b080d,
+        transparent: true,
+        opacity: 0.66,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -4,
+      });
+    }
+    const stain = new THREE.Mesh(new THREE.CircleGeometry(vehicleHit ? 0.62 : 0.46, 14), this.bloodMaterial);
+    stain.rotation.x = -Math.PI / 2;
+    stain.position.set(npc.position.x, ground + 0.012, npc.position.z);
+    stain.renderOrder = 2;
+    stain.userData.worldStain = true;
+    this.scene.add(stain);
+    npc.userData.stain = stain;
+    this.setWanted(Math.min(5, Math.max(this.heat, vehicleHit ? 1 : 2)));
+    this.cameraShake = Math.max(this.cameraShake, vehicleHit ? 0.09 : 0.035);
+    this.audio.tone(vehicleHit ? 58 : 86, 0.16, 'sawtooth', 0.04);
+    if (this.elapsed - this.lastPedDeathToast > 2.4) {
+      this.lastPedDeathToast = this.elapsed;
+      this.toast(vehicleHit ? '致命车祸 · <b>HEAT +1</b>' : '街头枪击 · <b>HEAT +2</b>');
+    }
+  }
+
+  updateDeadPedestrian(npc, dt) {
+    const death = npc.userData.death;
+    if (!death) return;
+    death.age += dt;
+    death.vy -= 18 * dt;
+    npc.position.x += death.vx * dt;
+    npc.position.z += death.vz * dt;
+    npc.position.y += death.vy * dt;
+    const ground = this.city.getGroundHeight(npc.position.x, npc.position.z);
+    if (npc.position.y <= ground + 0.045) {
+      npc.position.y = ground + 0.045;
+      if (death.vy < 0) death.vy = Math.abs(death.vy) > 1.35 ? -death.vy * 0.16 : 0;
+      death.vx *= Math.pow(0.025, dt);
+      death.vz *= Math.pow(0.025, dt);
+    }
+    // The professional death clip owns the full-body fall. Do not also rotate
+    // the whole character container, which caused the old stiff mannequin fall.
+    npc.rotation.x = damp(npc.rotation.x, 0, 12, dt);
+    npc.rotation.z = damp(npc.rotation.z, 0, 12, dt);
+    animateCharacter(npc, 0, dt, this.elapsed, { lookYaw: 0 });
+    if (npc.userData.stain) {
+      npc.userData.stain.position.x = npc.position.x;
+      npc.userData.stain.position.z = npc.position.z;
+      npc.userData.stain.position.y = ground + 0.012;
+    }
+    if (death.age > 14) {
+      npc.visible = false;
+      npc.userData.removed = true;
+      if (npc.userData.stain) npc.userData.stain.visible = false;
+    }
+  }
+
+  updatePolice(dt) {
+    if (this.heat <= 0) {
+      this.bustedTimer = 0;
+      return;
+    }
+    if (!this.policeActive) {
+      if (this.elapsed >= this.policeRespondAt) this.activatePolice();
+      else return;
+    }
+    const target = this.mode === 'vehicle' && this.playerCar ? this.playerCar.position : this.player.position;
+    let nearest = Infinity;
+    for (const car of this.policeCars) {
+      const data = car.userData.vehicle;
+      if (!data.chasing) continue;
+      const dx = target.x - car.position.x;
+      const dz = target.z - car.position.z;
+      const distance = Math.hypot(dx, dz);
+      nearest = Math.min(nearest, distance);
+      if (distance > 150) {
+        car.position.set(
+          clamp(target.x - 35 + (car.userData.policeIndex ?? 0) * 18, this.worldBounds.minX + 10, this.waterEdgeX - 10),
+          0.16,
+          clamp(target.z - 105, this.worldBounds.minZ + 10, this.worldBounds.maxZ - 10),
+        );
+        data.speed = 20;
+        continue;
+      }
+      const desiredYaw = Math.atan2(dx, dz);
+      car.rotation.y = dampAngle(car.rotation.y, desiredYaw, distance < 16 ? 2.8 : 1.25, dt);
+      const desiredSpeed = distance < 7 ? 5 : 20 + Math.min(this.heat, 4) * 2.2;
+      data.speed = damp(data.speed, desiredSpeed, 2.2, dt);
+      const forward = horizontalDirection(car.rotation.y, this.temp.forward);
+      const previous = this.temp.v1.copy(car.position);
+      car.position.addScaledVector(forward, data.speed * dt);
+      let blocked = false;
+      for (const collider of this.queryColliders(this.drivingColliderIndex, car.position.x, car.position.z, 2.8)) {
+        const probe = this.temp.v2.copy(car.position);
+        const hit = collider.polygon
+          ? circleVsPolygon(probe, 1.45, collider.polygon)
+          : circleVsAABB(probe, 1.45, collider);
+        if (hit) {
+          car.position.x += probe.x - car.position.x;
+          car.position.z += probe.z - car.position.z;
+          blocked = true;
+        }
+      }
+      if (blocked) {
+        car.position.x = damp(car.position.x, previous.x, 8, dt);
+        car.position.z = damp(car.position.z, previous.z, 8, dt);
+        data.speed *= 0.45;
+        car.rotation.y += 0.65 * dt * (car.position.x > target.x ? 1 : -1);
+      }
+      car.position.y = this.city.getGroundHeight(car.position.x, car.position.z);
+      updateVehicleVisual(car, data.speed, 0, dt);
+    }
+
+    if (this.mode === 'foot' && nearest < 4.4) this.bustedTimer += dt;
+    else this.bustedTimer = Math.max(0, this.bustedTimer - dt * 1.8);
+    if (this.bustedTimer > 2.4) {
+      this.bustedTimer = 0;
+      this.respawn('BUSTED');
+    }
+  }
+
+  updateHeat(dt) {
+    if (this.heat <= 0) return;
+    this.heatTimer -= dt;
+    if (this.heatTimer <= 0) {
+      const target = this.mode === 'vehicle' && this.playerCar ? this.playerCar.position : this.player.position;
+      const nearestCop = this.policeCars.reduce((min, car) => Math.min(min, car.position.distanceTo(target)), Infinity);
+      if (nearestCop > 34) this.setWanted(this.heat - 1);
+      this.heatTimer = 32;
+    }
+  }
+
+  updateInteractionPrompt() {
+    if (!this.started || this.paused) {
+      this.ui.prompt.classList.remove('visible', 'busy');
+      return;
+    }
+    if (this.carjackState) {
+      const state = this.carjackState;
+      this.ui['prompt-copy'].textContent = state.hasOccupant && state.timer < state.grabAt
+        ? '拉下司机…'
+        : '上车中…';
+      this.ui.prompt.querySelector('kbd').textContent = '…';
+      this.ui.prompt.classList.add('visible', 'busy');
+      return;
+    }
+    this.ui.prompt.classList.remove('busy');
+    if (this.mode === 'vehicle') {
+      this.ui['prompt-copy'].textContent = '下车';
+      this.ui.prompt.querySelector('kbd').textContent = 'E';
+      this.ui.prompt.classList.add('visible');
+      return;
+    }
+    const car = this.findNearestVehicleByGap(5.0);
+    this.nearVehicle = car;
+    if (car) {
+      this.ui['prompt-copy'].textContent = car.userData.vehicle.driver?.visible ? `拉下司机 · ${car.userData.vehicle.label}` : `夺取 ${car.userData.vehicle.label}`;
+      this.ui.prompt.querySelector('kbd').textContent = 'E';
+      this.ui.prompt.classList.add('visible');
+    } else {
+      this.ui.prompt.classList.remove('visible');
+    }
+  }
+
+  updateMarker(dt) {
+    if (!this.objectiveMarker.visible) return;
+    const { ring, beam, diamond } = this.objectiveMarker.userData;
+    const pulse = 1 + Math.sin(this.elapsed * 3.4) * 0.09;
+    ring.scale.setScalar(pulse);
+    ring.material.opacity = 0.55 + Math.sin(this.elapsed * 3.4) * 0.25;
+    beam.material.opacity = 0.045 + Math.sin(this.elapsed * 2.1) * 0.018;
+    diamond.rotation.y += dt * 1.8;
+    diamond.position.y = 3.12 + Math.sin(this.elapsed * 2.4) * 0.11;
+  }
+
+  updateHud() {
+    const position = this.mode === 'vehicle' && this.playerCar ? this.playerCar.position : this.player.position;
+    const district = this.city.districtAt(position.x, position.z);
+    const street = this.city.nearestStreet(position.x, position.z);
+    this.ui['location-name'].textContent = district;
+    this.ui['district-line'].textContent = `VICE HORIZON · 18:42 · ${street}`;
+    this.ui['map-district'].textContent = district;
+    this.ui['map-street'].textContent = street;
+    this.ui['health-fill'].style.width = `${this.health}%`;
+    this.ui['armor-fill'].style.width = `${this.armor}%`;
+
+    if (this.mode === 'vehicle' && this.playerCar) {
+      const config = this.playerCar.userData.vehicle.config;
+      const mph = Math.abs(this.vehicleSpeed) * 2.23694;
+      const ratio = clamp(mph / (config.maxSpeed * 2.23694), 0, 1);
+      this.ui['speed-value'].textContent = String(Math.round(mph));
+      this.ui['speed-ring'].style.strokeDashoffset = String(301.59 * (1 - ratio));
+      this.ui.gear.textContent = this.vehicleSpeed > 0.5 ? 'D' : this.vehicleSpeed < -0.5 ? 'R' : 'N';
+      this.ui['car-label'].textContent = this.playerCar.userData.vehicle.label;
+      const condition = this.playerCar.userData.vehicle.health ?? 100;
+      this.ui['car-health-fill'].style.width = `${condition}%`;
+      this.ui['car-condition'].setAttribute('aria-valuenow', String(Math.round(condition)));
+      this.ui['car-health-fill'].style.background = condition < 28 ? 'var(--danger)' : condition < 58 ? 'var(--amber)' : 'var(--mint)';
+      this.ui['drive-hud'].classList.add('visible');
+    } else {
+      this.ui['drive-hud'].classList.remove('visible');
+    }
+
+    if (this.heat !== Number(this.ui.wanted.dataset.level || 0)) {
+      this.ui.wanted.dataset.level = String(this.heat);
+    }
+    this.updateContractHud();
+  }
+
+  buildMinimapBase() {
+    if (!this.city || this.minimapBase) return;
+    const mapScale = 0.82;
+    const margin = 90;
+    const oceanMargin = 260;
+    const minX = this.worldBounds.minX - margin;
+    const maxX = this.waterEdgeX + oceanMargin;
+    const minZ = this.worldBounds.minZ - margin;
+    const maxZ = this.worldBounds.maxZ + margin;
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.ceil((maxX - minX) * mapScale);
+    canvas.height = Math.ceil((maxZ - minZ) * mapScale);
+    const ctx = canvas.getContext('2d');
+    const toX = (x) => (x - minX) * mapScale;
+    const toY = (z) => (maxZ - z) * mapScale;
+
+    ctx.fillStyle = '#171d24';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // The water and beach are painted once into the atlas. Per-frame minimap
+    // updates then become a single crop plus moving blips instead of redrawing
+    // the full road and building network fourteen times per second.
+    const oceanX = toX(this.waterEdgeX);
+    const ocean = ctx.createLinearGradient(oceanX, 0, canvas.width, 0);
+    ocean.addColorStop(0, '#2f7482');
+    ocean.addColorStop(0.22, '#1c5d73');
+    ocean.addColorStop(1, '#103e58');
+    ctx.fillStyle = ocean;
+    ctx.fillRect(oceanX, 0, canvas.width - oceanX, canvas.height);
+    ctx.fillStyle = '#bba67d';
+    ctx.fillRect(toX(this.waterEdgeX - 92), 0, 92 * mapScale, canvas.height);
+
+    ctx.save();
+    ctx.globalAlpha = 0.11;
+    ctx.strokeStyle = '#d8efef';
+    ctx.lineWidth = 1;
+    for (let x = oceanX + 18; x < canvas.width; x += 34) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x - 13, canvas.height);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    for (const block of this.city.mapBlocks) {
+      const x = toX(block.minX);
+      const y = toY(block.maxZ);
+      const width = Math.max(1, (block.maxX - block.minX) * mapScale);
+      const height = Math.max(1, (block.maxZ - block.minZ) * mapScale);
+      ctx.fillStyle = 'rgba(4,7,10,0.5)';
+      ctx.fillRect(x + 1.4, y + 1.4, width, height);
+      if (block.park) ctx.fillStyle = '#3e6951';
+      else if (block.landmark) ctx.fillStyle = '#b4546b';
+      else if (block.height > 40) ctx.fillStyle = '#77777d';
+      else if (block.height > 20) ctx.fillStyle = '#5a5d66';
+      else ctx.fillStyle = '#4a4f59';
+      ctx.fillRect(x, y, width, height);
+      ctx.strokeStyle = 'rgba(255,239,218,0.08)';
+      ctx.lineWidth = 0.75;
+      ctx.strokeRect(x + 0.35, y + 0.35, Math.max(0.5, width - 0.7), Math.max(0.5, height - 0.7));
+    }
+
+    // Tiny deterministic stippling reads as tree canopy without any runtime
+    // texture or additional image request.
+    ctx.save();
+    for (let i = 0; i < this.city.mapBlocks.length; i += 1) {
+      const block = this.city.mapBlocks[i];
+      if (!block.park) continue;
+      const width = Math.max(1, (block.maxX - block.minX) * mapScale);
+      const height = Math.max(1, (block.maxZ - block.minZ) * mapScale);
+      const x = toX(block.minX);
+      const y = toY(block.maxZ);
+      ctx.fillStyle = 'rgba(207,235,178,0.28)';
+      for (let j = 0; j < 18; j += 1) {
+        const px = x + ((j * 37 + i * 19) % 97) / 97 * width;
+        const py = y + ((j * 61 + i * 13) % 89) / 89 * height;
+        ctx.beginPath();
+        ctx.arc(px, py, 0.8 + (j % 3) * 0.35, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    const drawRoadPass = (roadWidthScale, color) => {
+      ctx.strokeStyle = color;
+      for (const segment of this.city.mapRoadSegments ?? []) {
+        ctx.lineWidth = Math.max(0.7, segment.w * mapScale * roadWidthScale);
+        ctx.beginPath();
+        ctx.moveTo(toX(segment.a[0]), toY(segment.a[1]));
+        ctx.lineTo(toX(segment.b[0]), toY(segment.b[1]));
+        ctx.stroke();
+      }
+    };
+    drawRoadPass(0.98, '#20262d');
+    drawRoadPass(0.68, '#8d847d');
+
+    ctx.beginPath();
+    ctx.moveTo(oceanX, 0);
+    ctx.lineTo(oceanX, canvas.height);
+    ctx.strokeStyle = 'rgba(239,220,183,0.46)';
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+
+    this.minimapBase = { canvas, minX, maxX, minZ, maxZ, scale: mapScale };
+  }
+
+  drawMinimap() {
+    const ctx = this.minimap;
+    const size = 256;
+    const center = size / 2;
+    const range = 175;
+    const scale = (size / 2) / range;
+    const target = this.mode === 'vehicle' && this.playerCar ? this.playerCar.position : this.player.position;
+    const objectiveRgb = this.mission.phase === 'deliver' ? '255,79,135' : '255,200,90';
+    const objectiveHex = this.mission.phase === 'deliver' ? '#ff4f87' : '#ffc85a';
+    if (!this.minimapFocus.lengthSq()) this.minimapFocus.copy(target);
+    this.minimapFocus.lerp(target, this.mode === 'vehicle' ? 0.34 : 0.42);
+    const p = this.minimapFocus;
+    if (!this.minimapBase) this.buildMinimapBase();
+    ctx.clearRect(0, 0, size, size);
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(center, center, center - 2, 0, Math.PI * 2);
+    ctx.clip();
+
+    if (this.minimapBase) {
+      const base = this.minimapBase;
+      const sourceSize = range * 2 * base.scale;
+      const sourceX = (p.x - range - base.minX) * base.scale;
+      const sourceY = (base.maxZ - (p.z + range)) * base.scale;
+      ctx.fillStyle = '#171d24';
+      ctx.fillRect(0, 0, size, size);
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(base.canvas, sourceX, sourceY, sourceSize, sourceSize, 0, 0, size, size);
+    }
+
+    if (this.objectiveTarget) {
+      const ox = center + (this.objectiveTarget.x - p.x) * scale;
+      const oy = center - (this.objectiveTarget.z - p.z) * scale;
+      const dx = ox - center;
+      const dy = oy - center;
+      const distance = Math.hypot(dx, dy);
+      const maxRadius = center - 20;
+      const routeScale = distance > maxRadius ? maxRadius / distance : 1;
+      const tx = center + dx * routeScale;
+      const ty = center + dy * routeScale;
+      ctx.save();
+      ctx.strokeStyle = `rgba(${objectiveRgb},0.3)`;
+      ctx.lineWidth = 6;
+      ctx.shadowColor = `rgba(${objectiveRgb},0.58)`;
+      ctx.shadowBlur = 8;
+      ctx.setLineDash([3, 7]);
+      ctx.lineDashOffset = -this.elapsed * 12;
+      ctx.beginPath();
+      ctx.moveTo(center, center);
+      ctx.lineTo(tx, ty);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    if (this.objectiveTarget) {
+      const ox = center + (this.objectiveTarget.x - p.x) * scale;
+      const oy = center - (this.objectiveTarget.z - p.z) * scale;
+      if (ox > 0 && ox < size && oy > 0 && oy < size) {
+        ctx.save();
+        ctx.translate(ox, oy);
+        ctx.rotate(Math.PI / 4);
+        ctx.fillStyle = objectiveHex;
+        ctx.shadowColor = `rgba(${objectiveRgb},0.9)`;
+        ctx.shadowBlur = 10;
+        ctx.fillRect(-3.4, -3.4, 6.8, 6.8);
+        ctx.restore();
+        ctx.strokeStyle = `rgba(${objectiveRgb},0.4)`;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(ox, oy, 8, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+
+    for (const car of this.vehicles) {
+      if (car === this.playerCar) continue;
+      const cx = center + (car.position.x - p.x) * scale;
+      const cy = center - (car.position.z - p.z) * scale;
+      if (cx < 4 || cx > 252 || cy < 4 || cy > 252) continue;
+      ctx.beginPath();
+      ctx.fillStyle = car.userData.vehicle.isPolice ? '#6fa8ff' : 'rgba(255,234,202,0.68)';
+      ctx.arc(cx, cy, car.userData.vehicle.isPolice ? 2.5 : 1.7, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const yaw = this.mode === 'vehicle' && this.playerCar ? this.playerCar.rotation.y : this.player.rotation.y;
+    const sx = Math.sin(yaw);
+    const sy = -Math.cos(yaw);
+    ctx.save();
+    ctx.translate(center, center);
+    ctx.rotate(Math.atan2(sy, sx) + Math.PI / 2);
+    ctx.shadowColor = 'rgba(0,0,0,0.65)';
+    ctx.shadowBlur = 7;
+    ctx.fillStyle = 'rgba(8,8,12,0.82)';
+    ctx.beginPath();
+    ctx.moveTo(0, -10.5);
+    ctx.lineTo(7.2, 7.5);
+    ctx.lineTo(0, 4.4);
+    ctx.lineTo(-7.2, 7.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#fff5e8';
+    ctx.beginPath();
+    ctx.moveTo(0, -8);
+    ctx.lineTo(5.4, 6);
+    ctx.lineTo(0, 3);
+    ctx.lineTo(-5.4, 6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.fillRect(0, 0, size, 18);
+    ctx.restore();
+  }
+
+  toast(message) {
+    const node = document.createElement('div');
+    node.className = 'toast';
+    node.innerHTML = message;
+    this.ui['toast-stack'].appendChild(node);
+    setTimeout(() => {
+      node.classList.add('out');
+      setTimeout(() => node.remove(), 330);
+    }, 2800);
+  }
+
+  showSubtitle(message, duration = 3.5) {
+    this.ui.subtitle.innerHTML = message;
+    this.ui.subtitle.classList.add('visible');
+    clearTimeout(this.subtitleTimer);
+    this.subtitleTimer = setTimeout(() => this.ui.subtitle.classList.remove('visible'), duration * 1000);
+  }
+
+  cinematicBars(duration = 1) {
+    this.ui['cinematic-bars'].classList.add('active');
+    clearTimeout(this.cinematicTimer);
+    this.cinematicTimer = setTimeout(() => {
+      if (!this.paused) this.ui['cinematic-bars'].classList.remove('active');
+    }, duration * 1000);
+  }
+
+  respawn(message) {
+    if (this.playerCar) {
+      const car = this.playerCar;
+      car.userData.vehicle.isPlayer = false;
+      car.userData.vehicle.occupied = false;
+      car.userData.vehicle.speed = 0;
+      this.playerCar = null;
+      this.effects?.setPlayerVehicle(null);
+    }
+    this.mode = 'foot';
+    this.player.visible = true;
+    this.player.position.copy(this.city.spawn);
+    this.player.position.y = this.city.getGroundHeight(this.city.spawn.x, this.city.spawn.z);
+    this.player.rotation.y = this.city.spawnYaw;
+    this.footSpeed = 0;
+    this.vehicleSpeed = 0;
+    this.crouching = false;
+    this.meleeCooldown = 0;
+    this.meleeAlternate = false;
+    this.carjackState = null;
+    this.verticalVelocity = 0;
+    this.onGround = true;
+    this.health = 100;
+    this.armor = 0;
+    this.weapon.equipped = false;
+    this.weapon.ammo = this.weapon.magazineSize;
+    this.weapon.reserve = 72;
+    this.weapon.reloading = 0;
+    this.weapon.cooldown = 0;
+    const playerRig = this.player.userData.rig;
+    cancelCharacterAction(this.player, 0.08);
+    if (playerRig?.weapon) playerRig.weapon.group.visible = false;
+    this.ui['weapon-hud'].classList.remove('visible', 'reloading');
+    this.ui.reticle.classList.remove('armed');
+    this.ui['touch-fire'].classList.remove('visible');
+    this.updateWeaponHud();
+    this.setWanted(0);
+    this.bustedTimer = 0;
+    this.cameraYaw = this.city.spawnYaw;
+    this.cameraTilt = 0;
+    this.ui['drive-hud'].classList.remove('visible');
+    this.audio.stopRadio();
+    this.damageFlash = 0.8;
+    this.cash = 25480;
+    this.contractTotalEarned = 0;
+    this.ui.wallet.querySelector('b').textContent = `$${formatMoney(this.cash)}`;
+    this.resetMission();
+    this.worldResetPending = true;
+    this.toast(message === 'BUSTED' ? '你被逮捕了 · 存档已重置' : '你被送回了 SOUTH BEACH · 世界已重置');
+    this.showSubtitle(message === 'BUSTED' ? '<b>BUSTED</b> · 这次算你走运。' : '<b>WASTED</b> · 城市不会为你停下。', 3.2);
+  }
+
+  resetWorldForRespawn() {
+    this.effects?.setPlayerVehicle(null);
+    this.effects?.reset?.();
+
+    for (const car of this.vehicles) {
+      releaseBlobShadows(car);
+      disposeVehicleGeometry(car);
+      this.scene.remove(car);
+    }
+    for (const npc of this.pedestrians) {
+      releaseBlobShadows(npc);
+      this.scene.remove(npc);
+    }
+    for (const child of [...this.scene.children]) {
+      if (!child.userData.worldStain) continue;
+      child.geometry?.dispose();
+      this.scene.remove(child);
+    }
+
+    this.vehicles = [];
+    this.pedestrians = [];
+    this.policeCars = [];
+    this.spawnCar = null;
+    this.playerCar = null;
+    this.carjackState = null;
+    this.intersectionReservations.clear();
+    this.policeActive = false;
+    this.policeRespondAt = 0;
+    this.heatTimer = 0;
+    this.bustedTimer = 0;
+    this.heat = 0;
+    this.starElements.forEach((star) => star.classList.remove('on'));
+    this.ui.wanted.classList.remove('active');
+    this.ui.wanted.dataset.level = '0';
+
+    // Rebuild the dynamic layer from the same deterministic seed. This removes
+    // wrecks, fire, dead pedestrians, displaced traffic and stale impact state.
+    this.rng = mulberry32(0x51c3a9);
+    this.createVehicles();
+    this.createPedestrians();
+
+    for (const pickup of this.pickups) {
+      const data = pickup.userData.pickup;
+      data.active = true;
+      data.respawnAt = 0;
+      pickup.visible = true;
+      pickup.position.y = data.baseY;
+    }
+
+    this.resetMission();
+    this.updateHud();
+    this.drawMinimap();
+  }
+
+  getCameraTarget() {
+    if (this.mode === 'vehicle' && this.playerCar) {
+      const type = this.playerCar.userData.vehicle.type;
+      const height = type === 'truck' ? 1.92 : type === 'motorcycle' ? 1.08 : 1.35;
+      return this.temp.v1.copy(this.playerCar.position).add(new THREE.Vector3(0, height, 0));
+    }
+    return this.temp.v1.copy(this.player.position).add(new THREE.Vector3(0, this.crouching ? 0.82 : 1.12, 0));
+  }
+
+  cameraClearance(target, desired) {
+    this.cameraDirection.copy(desired).sub(target);
+    const distance = this.cameraDirection.length();
+    if (distance < 0.001) return 0;
+    this.cameraDirection.multiplyScalar(1 / distance);
+    this.cameraRay.set(target, this.cameraDirection);
+    let nearest = distance;
+    // Camera clearance runs every frame and used to scan all 1,800+ building
+    // boxes. Query only the 2D bounds crossed by the short chase-camera ray;
+    // large buildings are registered in every grid cell they overlap.
+    const minX = Math.min(target.x, desired.x) - 0.6;
+    const maxX = Math.max(target.x, desired.x) + 0.6;
+    const minZ = Math.min(target.z, desired.z) - 0.6;
+    const maxZ = Math.max(target.z, desired.z) + 0.6;
+    for (const box of this.queryBoxIndex(this.cameraColliderIndex, minX, minZ, maxX, maxZ)) {
+      const hit = this.cameraRay.intersectBox(box, this.cameraHitPoint);
+      if (!hit) continue;
+      const hitDistance = hit.distanceTo(target);
+      if (hitDistance > 0.15 && hitDistance < nearest) nearest = hitDistance;
+    }
+    // Vehicles are dynamic and therefore not in the static building index.
+    // Without this local OBB test the chase camera can slide inside a parked
+    // car or traffic vehicle that is behind the player.
+    for (const car of this.vehicles) {
+      const data = car.userData.vehicle;
+      if (car === this.playerCar || !car.visible || data.destroyed) continue;
+      const dxWorld = car.position.x - target.x;
+      const dzWorld = car.position.z - target.z;
+      if (dxWorld * dxWorld + dzWorld * dzWorld > 24 * 24) continue;
+      const cos = Math.cos(car.rotation.y);
+      const sin = Math.sin(car.rotation.y);
+      const originX = target.x - car.position.x;
+      const originZ = target.z - car.position.z;
+      const rayX = this.cameraDirection.x;
+      const rayZ = this.cameraDirection.z;
+      const localOriginX = cos * originX - sin * originZ;
+      const localOriginZ = sin * originX + cos * originZ;
+      const localRayX = cos * rayX - sin * rayZ;
+      const localRayZ = sin * rayX + cos * rayZ;
+      const localOriginY = target.y - car.position.y;
+      const halfWidth = (data.config?.width ?? 2) * 0.5 + 0.12;
+      const halfLength = (data.config?.length ?? 4.6) * 0.5 + 0.14;
+      let enter = 0.08;
+      let exit = nearest;
+      let valid = true;
+      for (const [origin, direction, min, max] of [
+        [localOriginX, localRayX, -halfWidth, halfWidth],
+        [localOriginZ, localRayZ, -halfLength, halfLength],
+        [localOriginY, this.cameraDirection.y, 0.12, 2.05],
+      ]) {
+        if (Math.abs(direction) < 1e-6) {
+          if (origin < min || origin > max) valid = false;
+          continue;
+        }
+        let near = (min - origin) / direction;
+        let far = (max - origin) / direction;
+        if (near > far) [near, far] = [far, near];
+        enter = Math.max(enter, near);
+        exit = Math.min(exit, far);
+        if (enter > exit) {
+          valid = false;
+          break;
+        }
+      }
+      if (valid && enter < nearest) nearest = enter;
+    }
+    return nearest;
+  }
+
+  clipCameraToWorld(target, desired) {
+    let nearest = this.cameraClearance(target, desired);
+    const horizontal = Math.hypot(desired.x - target.x, desired.z - target.z);
+    const vertical = desired.y - target.y;
+
+    // If a wall forces the chase camera uncomfortably close, orbit to a nearby
+    // clear shoulder instead of filling the screen with the player's back.
+    if (nearest < 2.35 && horizontal > 2.2) {
+      let bestDesired = null;
+      let bestScore = nearest;
+      for (const offset of [0.55, -0.55, 1.0, -1.0, 1.45, -1.45]) {
+        const yaw = this.cameraYaw + offset;
+        const candidate = new THREE.Vector3(
+          target.x - Math.sin(yaw) * horizontal,
+          target.y + vertical,
+          target.z - Math.cos(yaw) * horizontal,
+        );
+        const clearance = this.cameraClearance(target, candidate);
+        const score = clearance - Math.abs(offset) * 0.42;
+        if (score > bestScore + 0.8) {
+          bestScore = score;
+          bestDesired = candidate;
+        }
+      }
+      if (bestDesired) {
+        desired.copy(bestDesired);
+        nearest = this.cameraClearance(target, desired);
+      }
+    }
+
+    const distance = desired.distanceTo(target);
+    if (nearest < distance) {
+      const safeDistance = Math.max(0.72, nearest - 0.38);
+      this.cameraDirection.copy(desired).sub(target).normalize();
+      desired.copy(target).addScaledVector(this.cameraDirection, safeDistance);
+      if (safeDistance < 1.55) desired.y += (1.55 - safeDistance) * 0.62;
+    }
+  }
+
+  updateCamera(dt) {
+    if (this.studioMode) {
+      this.poseStudio?.updateCamera(dt);
+      return;
+    }
+    if (this.started && !this.paused) {
+      const lookSpeed = 1.55;
+      if (this.keys.ArrowLeft) this.cameraYaw += lookSpeed * dt;
+      if (this.keys.ArrowRight) this.cameraYaw -= lookSpeed * dt;
+      if (this.keys.ArrowUp) this.cameraTilt = clamp(this.cameraTilt + lookSpeed * dt, -0.82, 0.72);
+      if (this.keys.ArrowDown) this.cameraTilt = clamp(this.cameraTilt - lookSpeed * dt, -0.82, 0.72);
+      if (this.keys.ArrowLeft || this.keys.ArrowRight || this.keys.ArrowUp || this.keys.ArrowDown) {
+        this.lastLookTime = this.elapsed;
+      }
+    }
+    if (!this.started) {
+      const orbit = this.elapsed * 0.075;
+      const target = this.temp.v1.copy(this.player.position).add(new THREE.Vector3(0, 1.15, 0));
+      const desired = this.temp.v2.set(
+        target.x + Math.sin(orbit) * 7.2,
+        target.y + 2.4,
+        target.z + Math.cos(orbit) * 7.2,
+      );
+      this.camera.position.lerp(desired, 1 - Math.exp(-2.6 * dt));
+      this.camera.lookAt(target.x, 1.05, target.z - 1.2);
+      this.cameraTarget.copy(target);
+      this.camera.fov = damp(this.camera.fov, 54, 2, dt);
+      this.camera.updateProjectionMatrix();
+      return;
+    }
+
+    if (this.mode === 'vehicle' && this.playerCar) {
+      if (this.elapsed - this.lastLookTime > 1.15 && Math.abs(this.vehicleSpeed) > 2.5) {
+        this.cameraYaw = dampAngle(this.cameraYaw, this.playerCar.rotation.y, 1.7, dt);
+      }
+    }
+
+    if (this.mode === 'vehicle' && this.playerCar && this.cameraMode === 'cockpit') {
+      const car = this.playerCar;
+      const data = car.userData.vehicle;
+      const yaw = car.rotation.y;
+      const forwardX = Math.sin(yaw);
+      const forwardZ = Math.cos(yaw);
+      const rightX = Math.cos(yaw);
+      const rightZ = -Math.sin(yaw);
+      const isMotorcycle = data.type === 'motorcycle';
+      const isTruck = data.type === 'truck';
+      // A near plane that is safe for the chase camera clips the cabin shell
+      // into ugly bars when the eye sits inside. Cockpit view uses a 3 cm near
+      // plane and a slightly raised eye point so the windshield/roof frame is
+      // readable without slicing through the camera.
+      if (this.camera.near !== 0.03) {
+        this.camera.near = 0.03;
+        this.camera.updateProjectionMatrix();
+      }
+      const eyeHeight = isMotorcycle ? 1.54 : isTruck ? 2.05 : 1.58;
+      const lateral = isMotorcycle ? 0 : -0.29;
+      const eyeForward = isMotorcycle ? 0.02 : isTruck ? 0.38 : 0.16;
+      const eye = this.temp.v1.set(
+        car.position.x + rightX * lateral + forwardX * eyeForward,
+        car.position.y + eyeHeight,
+        car.position.z + rightZ * lateral + forwardZ * eyeForward,
+      );
+      const lookForward = this.temp.forward.set(Math.sin(this.cameraYaw), 0, Math.cos(this.cameraYaw));
+      const eyeLerp = 1 - Math.exp(-22 * dt);
+      this.camera.position.lerp(eye, eyeLerp);
+      this.cameraTarget.copy(eye);
+      this.camera.lookAt(
+        eye.x + lookForward.x * 28,
+        eye.y + 0.06,
+        eye.z + lookForward.z * 28,
+      );
+      if (Math.abs(this.cameraTilt) > 0.001) this.camera.rotateX(this.cameraTilt);
+      if (this.cameraShake > 0.001) {
+        const shake = this.cameraShake * 0.48;
+        this.camera.position.x += (Math.random() - 0.5) * shake;
+        this.camera.position.y += (Math.random() - 0.5) * shake * 0.7;
+        this.camera.position.z += (Math.random() - 0.5) * shake;
+        this.cameraShake = damp(this.cameraShake, 0, 8, dt);
+      }
+      const speedRatio = clamp(Math.abs(this.vehicleSpeed) / data.config.maxSpeed, 0, 1);
+      this.camera.fov = damp(this.camera.fov, 67 + speedRatio * 8, 4, dt);
+      this.camera.updateProjectionMatrix();
+      return;
+    }
+    if (this.camera.near !== 0.25) {
+      this.camera.near = 0.25;
+      this.camera.updateProjectionMatrix();
+    }
+    if (this.carjackState?.car) {
+      const car = this.carjackState.car;
+      const faceCar = Math.atan2(car.position.x - this.player.position.x, car.position.z - this.player.position.z);
+      this.cameraYaw = dampAngle(this.cameraYaw, faceCar, 4.2, dt);
+      this.cameraTilt = damp(this.cameraTilt, 0.12, 3.4, dt);
+    }
+    const target = this.getCameraTarget();
+    const vehicleType = this.playerCar?.userData.vehicle.type;
+    const distance = this.mode === 'vehicle'
+      ? Math.max(vehicleType === 'motorcycle' ? 5.7 : 6.4, this.cameraDistance + (vehicleType === 'truck' ? 2.25 : 1.1))
+      : this.cameraDistance;
+    const horizontal = distance * Math.cos(this.cameraPitch);
+    const forward = this.temp.forward.set(Math.sin(this.cameraYaw), 0, Math.cos(this.cameraYaw));
+    const desired = this.temp.v2.set(
+      target.x - forward.x * horizontal,
+      target.y + Math.sin(this.cameraPitch) * distance + 0.55,
+      target.z - forward.z * horizontal,
+    );
+    if (this.mode === 'foot') {
+      // Shoulder framing keeps the character out of the dead center and opens
+      // up the street, storefronts and traffic ahead. The offset is camera-only;
+      // movement and aiming still use the true player origin.
+      desired.x += forward.z * 0.42;
+      desired.z -= forward.x * 0.42;
+    }
+
+    this.clipCameraToWorld(target, desired);
+    desired.y = Math.max(desired.y, 0.72);
+    const lerpFactor = 1 - Math.exp(-(this.mode === 'vehicle' ? 5.2 : 8.5) * dt);
+    this.camera.position.lerp(desired, lerpFactor);
+    this.cameraTarget.lerp(target, 1 - Math.exp(-11 * dt));
+
+    if (this.cameraShake > 0.001) {
+      const shake = this.cameraShake;
+      this.camera.position.x += (Math.random() - 0.5) * shake;
+      this.camera.position.y += (Math.random() - 0.5) * shake * 0.65;
+      this.camera.position.z += (Math.random() - 0.5) * shake;
+      this.cameraShake = damp(this.cameraShake, 0, 8, dt);
+    }
+    const lookAhead = this.mode === 'vehicle' ? 2.2 : 1.15;
+    this.camera.lookAt(
+      this.cameraTarget.x + forward.x * lookAhead,
+      this.cameraTarget.y + (this.mode === 'vehicle' ? 0.15 : 0.16),
+      this.cameraTarget.z + forward.z * lookAhead,
+    );
+    // lookAt keeps the chase framing stable; this local pitch is the actual
+    // free-look axis used for looking up at towers or down at the pavement.
+    if (Math.abs(this.cameraTilt) > 0.001) this.camera.rotateX(this.cameraTilt);
+    const config = this.playerCar?.userData.vehicle.config;
+    const speedRatio = config ? clamp(Math.abs(this.vehicleSpeed) / config.maxSpeed, 0, 1) : 0;
+    const footRatio = clamp(this.footSpeed / PLAYER_RUN_SPEED, 0, 1);
+    const targetFov = (this.mode === 'vehicle' ? 60 : 61 + footRatio * 5.5) + speedRatio * 9;
+    this.camera.fov = damp(this.camera.fov, targetFov, 3, dt);
+    this.camera.updateProjectionMatrix();
+  }
+
+  frame(time = performance.now()) {
+    if (document.hidden || this.paused) {
+      this.lastRenderTime = time;
+      this.lastFrameTime = time;
+      return;
+    }
+
+    // Keep the play experience at a stable 60 FPS while avoiding the extra heat
+    // caused by rendering two invisible frames on 120/144 Hz displays.
+    const targetInterval = 1000 / (this.started ? this.targetFrameRate : 30);
+    if (this.lastRenderTime && time - this.lastRenderTime < targetInterval - 1.2) return;
+    const dt = this.lastFrameTime
+      ? Math.min((time - this.lastFrameTime) / 1000, 0.05)
+      : Math.min(this.clock.getDelta(), 0.05);
+    this.lastRenderTime = time;
+    const frameMs = this.lastFrameTime ? time - this.lastFrameTime : 0;
+    this.lastFrameTime = time;
+    this.elapsed += dt;
+
+    const updateStart = performance.now();
+    if (this.started && !this.studioMode) this.update(dt);
+    else {
+      if (!this.started) {
+        this.updateTraffic(dt);
+        this.updatePedestrians(dt);
+        this.audio.updateVehicle(0, 0, false);
+      }
+    }
+    this.updateCamera(dt);
+    const updateEnd = performance.now();
+    const focusPosition = this.mode === 'vehicle' && this.playerCar ? this.playerCar.position : this.player.position;
+    this.city.update(this.elapsed, focusPosition);
+    updateBlobShadows(this.camera);
+    this.scene.userData.cameraPosition = this.camera.position;
+    let sunVisibility = 0;
+    if (this.city?.sunDirection && this.cinematicGradePass) {
+      this.camera.getWorldDirection(this.temp.v3);
+      sunVisibility = clamp(this.temp.v3.dot(this.city.sunDirection) * 1.85 - 0.42, 0, 1);
+      const sunProjected = this.temp.v1.copy(this.camera.position).addScaledVector(this.city.sunDirection, 1000).project(this.camera);
+      if (sunProjected.z < 1.0) {
+        this.cinematicGradePass.uniforms.sunScreen.value = new THREE.Vector2(sunProjected.x * 0.5 + 0.5, sunProjected.y * 0.5 + 0.5);
+        this.cinematicGradePass.uniforms.sunVisible.value = sunVisibility;
+      } else {
+        this.cinematicGradePass.uniforms.sunVisible.value = 0;
+      }
+    }
+    this.renderer.toneMappingExposure = damp(this.renderer.toneMappingExposure, 1.05 - sunVisibility * 0.11 + this.damageFlash * 0.3, 3, dt);
+    if (this.cinematicGradePass) {
+      this.cinematicGradePass.uniforms.time.value = this.elapsed;
+      this.cinematicGradePass.uniforms.intensity.value = 1 - Math.min(0.45, this.damageFlash * 0.3);
+      this.cinematicGradePass.uniforms.toneMappingExposure.value = this.renderer.toneMappingExposure;
+    }
+    this.renderer.info.reset();
+    if (this.cinematicGradePass.enabled) this.composer.render();
+    else this.renderer.render(this.scene, this.camera);
+    this.updateAdaptiveResolution(frameMs);
+    const renderMs = performance.now() - updateEnd;
+    if (this.debugMode && this.ui['debug-stats']) {
+      this.perfFrames += 1;
+      this.perfTime += dt;
+      this.perfFrameSum += dt;
+      this.perfUpdateSum += updateEnd - updateStart;
+      this.perfRenderSum += renderMs;
+      if (this.perfTime > 0.75) {
+        const fps = this.perfFrames / this.perfTime;
+        const frameMs = (this.perfFrameSum / this.perfFrames) * 1000;
+        const info = this.renderer.info.render;
+        const playerPos = this.mode === 'vehicle' && this.playerCar ? this.playerCar.position : this.player.position;
+        const updateMs = this.perfUpdateSum / this.perfFrames;
+        const renderAvg = this.perfRenderSum / this.perfFrames;
+        this.ui['debug-stats'].textContent = `${fps.toFixed(0)} FPS · ${frameMs.toFixed(1)} ms · U ${updateMs.toFixed(1)} / R ${renderAvg.toFixed(1)} · S ${this.renderScale.toFixed(2)} · ${info.calls} calls · ${(info.triangles / 1000).toFixed(0)}k tris · ${playerPos.x.toFixed(0)},${playerPos.z.toFixed(0)}${this.city?.osm ? ' · OSM/ODbL' : ''}`;
+        this.perfFrames = 0;
+        this.perfTime = 0;
+        this.perfFrameSum = 0;
+        this.perfUpdateSum = 0;
+        this.perfRenderSum = 0;
+      }
+    }
+    this.startReminder();
+  }
+}
