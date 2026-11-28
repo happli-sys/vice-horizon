@@ -269,6 +269,22 @@
               </label>
             </div>
 
+            <div class="pose-panel-block">
+              <span class="pose-kicker">LIGHT / LENS</span>
+              <div class="pose-lighting-actions">
+                <button type="button" class="pose-mini" id="pose-time">时间：18:42</button>
+                <button type="button" class="pose-mini" id="pose-weather">天气：晴朗</button>
+              </div>
+              <label class="pose-slider" for="pose-fov">
+                <span>焦距</span><output id="pose-fov-value">47°</output>
+                <input id="pose-fov" type="range" min="28" max="85" step="1" value="47" />
+              </label>
+              <label class="pose-slider" for="pose-exposure">
+                <span>曝光</span><output id="pose-exposure-value">0.0 EV</output>
+                <input id="pose-exposure" type="range" min="-1.2" max="1.2" step="0.1" value="0" />
+              </label>
+            </div>
+
             <div class="pose-legend">
               <span><i class="pose-dot pose-dot-arm"></i>拖动双手</span>
               <span><i class="pose-dot pose-dot-leg"></i>拖动双脚</span>

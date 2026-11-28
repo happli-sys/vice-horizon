@@ -5980,7 +5980,8 @@ export class Game {
       else sunVisibility = 0;
     }
     const environmentExposure = this.environment?.targetExposure ?? 1.05;
-    this.renderer.toneMappingExposure = damp(this.renderer.toneMappingExposure, environmentExposure - sunVisibility * 0.045 + this.damageFlash * 0.3, 3, dt);
+    const studioExposure = this.poseStudio?.active ? this.poseStudio.exposure : 0;
+    this.renderer.toneMappingExposure = damp(this.renderer.toneMappingExposure, environmentExposure + studioExposure - sunVisibility * 0.045 + this.damageFlash * 0.3, 3, dt);
     this.renderer.info.reset();
     this.renderPipeline.render({
       elapsed: this.elapsed,

@@ -45,6 +45,8 @@ export class PoseStudio {
     this.azimuth = 0;
     this.elevation = 9;
     this.distance = 4.15;
+    this.fov = 47;
+    this.exposure = 0;
     this.presetIndex = 0;
     this.drag = null;
     this.hovered = null;
@@ -96,6 +98,12 @@ export class PoseStudio {
       azimuthValue: byId('pose-azimuth-value'),
       elevationValue: byId('pose-elevation-value'),
       distanceValue: byId('pose-distance-value'),
+      fov: byId('pose-fov'),
+      fovValue: byId('pose-fov-value'),
+      exposure: byId('pose-exposure'),
+      exposureValue: byId('pose-exposure-value'),
+      time: byId('pose-time'),
+      weather: byId('pose-weather'),
       selected: byId('pose-selected'),
       shot: byId('pose-shot'),
       reset: byId('pose-reset'),
@@ -127,6 +135,23 @@ export class PoseStudio {
       this.distance = Number(this.ui.distance.value);
       this.syncCameraLabels();
       this.snapCamera();
+    });
+    this.ui.fov.addEventListener('input', () => {
+      this.fov = Number(this.ui.fov.value);
+      this.syncCameraLabels();
+      this.snapCamera();
+    });
+    this.ui.exposure.addEventListener('input', () => {
+      this.exposure = Number(this.ui.exposure.value);
+      this.syncCameraLabels();
+    });
+    this.ui.time.addEventListener('click', () => {
+      this.game.environment.cycleTimePreset();
+      this.syncEnvironmentLabels();
+    });
+    this.ui.weather.addEventListener('click', () => {
+      this.game.environment.cycleWeather();
+      this.syncEnvironmentLabels();
     });
     this.ui.shot.addEventListener('click', () => this.capture());
     this.ui.reset.addEventListener('click', () => this.reset());
@@ -163,6 +188,7 @@ export class PoseStudio {
     this.snapCamera();
     this.syncCameraLabels();
     this.game.renderer.domElement.style.cursor = 'grab';
+    this.syncControls();
   }
 
   deactivate() {
@@ -199,6 +225,8 @@ export class PoseStudio {
     this.azimuth = 0;
     this.elevation = 9;
     this.distance = 4.15;
+    this.fov = 47;
+    this.exposure = 0;
     this.syncControls();
     this.applyPreset(0);
     this.game.toast('POSE STUDIO · 已恢复自然站姿');
@@ -208,13 +236,26 @@ export class PoseStudio {
     this.ui.azimuth.value = String(this.azimuth);
     this.ui.elevation.value = String(this.elevation);
     this.ui.distance.value = this.distance.toFixed(2);
+    this.ui.fov.value = String(this.fov);
+    this.ui.exposure.value = this.exposure.toFixed(1);
+    this.syncEnvironmentLabels();
     this.syncCameraLabels();
+  }
+
+  syncEnvironmentLabels() {
+    const environment = this.game.environment;
+    if (!environment) return;
+    if (this.ui.time) this.ui.time.textContent = `时间：${environment.clockLabel()}`;
+    if (this.ui.weather) this.ui.weather.textContent = `天气：${environment.weatherLabel()}`;
   }
 
   syncCameraLabels() {
     this.ui.azimuthValue.value = `${Math.round(this.azimuth)}°`;
     this.ui.elevationValue.value = `${Math.round(this.elevation)}°`;
     this.ui.distanceValue.value = `${this.distance.toFixed(1)}m`;
+    this.ui.fovValue.value = `${Math.round(this.fov)}°`;
+    this.ui.exposureValue.value = `${this.exposure >= 0 ? '+' : ''}${this.exposure.toFixed(1)} EV`;
+    this.syncEnvironmentLabels();
   }
 
   snapCamera() {
@@ -227,7 +268,7 @@ export class PoseStudio {
       _target.z + Math.cos(orbit) * horizontal,
     );
     this.game.camera.position.copy(_desired);
-    this.game.camera.fov = 47;
+    this.game.camera.fov = this.fov;
     this.game.camera.lookAt(_target);
     this.game.camera.updateProjectionMatrix();
   }
@@ -247,7 +288,7 @@ export class PoseStudio {
       _target.z + Math.cos(orbit) * horizontal,
     );
     this.game.camera.position.lerp(_desired, 1 - Math.exp(-18 * Math.min(dt, 0.05)));
-    this.game.camera.fov = THREE.MathUtils.damp(this.game.camera.fov, 47, 12, dt);
+    this.game.camera.fov = THREE.MathUtils.damp(this.game.camera.fov, this.fov, 12, dt);
     this.game.camera.lookAt(_target);
     this.game.camera.updateProjectionMatrix();
     this.updateHandles();
@@ -388,7 +429,7 @@ export class PoseStudio {
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `vice-horizon-pose-${Date.now()}.png`;
+      link.download = `vice-horizon-${this.game.environment.clockLabel().replace(':', '')}-${this.game.environment.weather}-${Date.now()}.png`;
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1500);
       this.game.toast('POSE STUDIO · 照片已保存');

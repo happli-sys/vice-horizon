@@ -871,6 +871,9 @@ button:focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; }
   box-shadow: 0 18px 55px rgba(0,0,0,.34);
   backdrop-filter: blur(14px);
   pointer-events: auto;
+  max-height: calc(100dvh - 56px);
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
 .pose-panel-block + .pose-panel-block { margin-top: 18px; padding-top: 15px; border-top: 1px solid var(--line); }
 .pose-kicker { display: block; margin-bottom: 9px; color: var(--amber); font: 700 8px/1 var(--font-mono); letter-spacing: .2em; }
@@ -889,6 +892,17 @@ button:focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; }
 .pose-preset.active { background: var(--pink); border-color: var(--pink); color: #fff; box-shadow: 0 0 18px rgba(255,79,135,.32); }
 .pose-current { margin: 11px 0 0; color: var(--ink-dim); font-size: 9px; letter-spacing: .04em; }
 .pose-current b { color: var(--ink); font-weight: 600; }
+.pose-lighting-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; margin-bottom: 10px; }
+.pose-mini {
+  min-height: 30px;
+  border: 1px solid rgba(255,255,255,.14);
+  border-radius: 2px;
+  background: rgba(255,255,255,.04);
+  color: var(--ink-dim);
+  font: 700 8px/1 var(--font-ui);
+  cursor: pointer;
+}
+.pose-mini:hover { color: var(--ink); border-color: rgba(255,255,255,.32); background: rgba(255,255,255,.08); }
 .pose-slider { display: grid; grid-template-columns: 46px 1fr; align-items: center; gap: 4px 8px; margin-top: 9px; color: var(--ink-dim); font-size: 9px; }
 .pose-slider output { justify-self: end; color: var(--ink); font: 700 9px/1 var(--font-mono); }
 .pose-slider input {

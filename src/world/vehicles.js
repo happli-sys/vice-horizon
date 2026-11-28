@@ -261,6 +261,27 @@ function createWheel(config, x, z) {
   tire.castShadow = true;
   spin.add(tire);
 
+  // Raised tread blocks and a shoulder ring make the wheel readable from the
+  // chase camera instead of reading as a smooth black torus. The pieces are
+  // merged with the rest of the wheel into one vertex-coloured draw call.
+  const treadRadius = config.wheelRadius * 0.985;
+  for (let i = 0; i < 12; i += 1) {
+    const angle = (i / 12) * Math.PI * 2;
+    const tread = new THREE.Mesh(
+      new THREE.BoxGeometry(config.wheelRadius * 0.2, config.wheelRadius * 0.075, config.wheelRadius * 0.105),
+      shared.tire,
+    );
+    tread.position.set(0, Math.cos(angle) * treadRadius, Math.sin(angle) * treadRadius);
+    tread.rotation.x = -angle;
+    spin.add(tread);
+  }
+  const shoulder = new THREE.Mesh(
+    new THREE.TorusGeometry(config.wheelRadius * 0.9, config.wheelRadius * 0.035, 6, 20),
+    shared.tire,
+  );
+  shoulder.rotation.y = Math.PI / 2;
+  spin.add(shoulder);
+
   const rim = new THREE.Mesh(
     new THREE.CylinderGeometry(config.wheelRadius * 0.56, config.wheelRadius * 0.56, config.wheelRadius * 0.27, 24),
     shared.chrome,

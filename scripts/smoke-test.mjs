@@ -95,6 +95,34 @@ try {
   assert(baseline.weather === 'clear', 'Default weather changed unexpectedly.');
   assert(baseline.limits.sedan === 15 && baseline.limits.truck === 30 && baseline.limits.motorcycle === 10, 'Vehicle durability limits changed unexpectedly.');
 
+  await desktop.page.keyboard.press('p');
+  await desktop.page.waitForSelector('#pose-studio:not([hidden])', { timeout: 5000 });
+  await desktop.page.evaluate(() => {
+    for (const [id, value] of [['pose-fov', '68'], ['pose-exposure', '0.4']]) {
+      const input = document.getElementById(id);
+      input.value = value;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  });
+  await desktop.page.click('#pose-time');
+  await desktop.page.click('#pose-weather');
+  await desktop.page.waitForTimeout(120);
+  const poseState = await desktop.page.evaluate(() => {
+    const game = window.__VICE_HORIZON__;
+    return {
+      active: game.poseStudio.active,
+      fov: game.camera.fov,
+      exposure: game.poseStudio.exposure,
+      time: document.getElementById('pose-time').textContent,
+      weather: document.getElementById('pose-weather').textContent,
+    };
+  });
+  assert(poseState.active && Math.abs(poseState.fov - 68) < 0.6, 'Pose Studio lens control failed.');
+  assert(Math.abs(poseState.exposure - 0.4) < 0.01, 'Pose Studio exposure control failed.');
+  assert(poseState.time.includes(':') && poseState.weather.includes('：'), 'Pose Studio environment controls failed.');
+  await desktop.page.evaluate(() => document.getElementById('pose-close').click());
+  await desktop.page.waitForTimeout(120);
+
   await desktop.page.evaluate(async () => {
     const game = window.__VICE_HORIZON__;
     game.startContract(1);
@@ -290,7 +318,7 @@ try {
   assert(offline.errors.length === 0, `Offline console errors: ${offline.errors.join(' | ')}`);
   await offline.context.close();
 
-  console.log(JSON.stringify({ ok: true, baseline, restored, raceStart, raceFinish, environment, environmentSettled, mobileState, coverState, offlineReady }, null, 2));
+  console.log(JSON.stringify({ ok: true, baseline, poseState, restored, raceStart, raceFinish, environment, environmentSettled, mobileState, coverState, offlineReady }, null, 2));
 } finally {
   await browser?.close().catch(() => {});
   preview.kill('SIGTERM');

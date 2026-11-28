@@ -2752,15 +2752,33 @@ function createLandmarkDetails(parent, data, propColliders) {
 }
 
 
+function signatureSpillGeometry(accent) {
+  const geometry = new THREE.PlaneGeometry(2.3, 2.0);
+  const color = new THREE.Color(accent);
+  const count = geometry.getAttribute('position').count;
+  const colors = new Float32Array(count * 3);
+  for (let i = 0; i < count; i += 1) {
+    colors[i * 3] = color.r;
+    colors[i * 3 + 1] = color.g;
+    colors[i * 3 + 2] = color.b;
+  }
+  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  return geometry;
+}
+
 function createSignatureHotels(parent, data, propColliders) {
   const signatures = [
     { match: 'Leslie Hotel', label: 'LESLIE', accent: 0xe46f86, trim: 0xf4e7d1, crown: 1 },
     { match: 'Cavalier Hotel', label: 'CAVALIER', accent: 0x4bb9b2, trim: 0xf0dfc3, crown: 0 },
     { match: 'The Carlyle', label: 'CARLYLE', accent: 0xe0bd71, trim: 0xf3ead8, crown: 0 },
     { match: 'The Clifton', label: 'CLIFTON', accent: 0x6ab8c1, trim: 0xefe6d5, crown: 3 },
+    { match: 'The Shepley', label: 'SHEPLEY', accent: 0xc98669, trim: 0xeee2d0, crown: 2 },
+    { match: 'Beach Plaza Hotel', label: 'BEACH PLAZA', accent: 0x5f9eb2, trim: 0xf1e8d9, crown: 1 },
+    { match: 'Marriott Vacation Club Pulse', label: 'PULSE', accent: 0xd8a64d, trim: 0xefe4cf, crown: 3 },
     { match: 'Penguin Hotel', label: 'PENGUIN', accent: 0x2e9399, trim: 0xf1eadb, crown: 2 },
     { match: 'McAlpin Hotel', label: 'McALPIN', accent: 0xd7666f, trim: 0xf0d4b4, crown: 3 },
     { match: 'Hotel Victor', label: 'VICTOR', accent: 0xd5a74e, trim: 0xf3eadb, crown: 0 },
+    { match: 'The Kent Hotel', label: 'KENT', accent: 0x7b9b70, trim: 0xeadfc8, crown: 0 },
     { match: 'The President Hotel', label: 'PRESIDENT', accent: 0x6c9fb9, trim: 0xe9e3d4, crown: 2 },
   ];
   for (const signature of signatures) {
@@ -2816,8 +2834,9 @@ function createSignatureHotels(parent, data, propColliders) {
     // readable street edge. Frames, glass, awnings and spill pools use the same
     // geometry that is later merged into the district batch.
     const storefrontZ = [-0.29, 0, 0.29].map((offset) => center[1] + offset * span);
-    const spillMaterial = cachedMaterial(`signatureSpill:${signature.accent}`, () => new THREE.MeshBasicMaterial({
-      color: signature.accent,
+    const spillMaterial = cachedMaterial('signatureSpillPool', () => new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      vertexColors: true,
       transparent: true,
       opacity: 0.075,
       blending: THREE.AdditiveBlending,
@@ -2846,7 +2865,7 @@ function createSignatureHotels(parent, data, propColliders) {
       const lip = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.18, 1.98), trim);
       lip.position.set(eastX + 1.64, 2.88, z);
       parent.add(lip);
-      const spill = new THREE.Mesh(new THREE.PlaneGeometry(2.3, 2.0), spillMaterial);
+      const spill = new THREE.Mesh(signatureSpillGeometry(signature.accent), spillMaterial);
       spill.rotation.x = -Math.PI / 2;
       spill.position.set(eastX + 1.3, 0.157, z);
       spill.renderOrder = 2;
