@@ -258,6 +258,38 @@ function createPistol() {
   return { group, flash };
 }
 
+function createSmg() {
+  const group = new THREE.Group();
+  const gunmetal = standard(0x39424c, 0.22);
+  gunmetal.metalness = 0.84;
+  const grip = standard(0x15171b, 0.78);
+  const accent = standard(0xd1a85f, 0.28);
+  accent.metalness = 0.64;
+  part(group, roundedBox(0.09, 0.12, 0.46, 0.022, 3), gunmetal, [0, 0.055, 0.12]);
+  part(group, roundedBox(0.062, 0.16, 0.085, 0.018, 3), grip, [0, -0.045, 0.03], [-0.18, 0, 0]);
+  part(group, roundedBox(0.055, 0.19, 0.1, 0.014, 3), grip, [0, -0.055, 0.2], [0.12, 0, 0]);
+  part(group, new THREE.BoxGeometry(0.048, 0.04, 0.31), gunmetal, [0, 0.05, 0.37]);
+  part(group, new THREE.BoxGeometry(0.018, 0.022, 0.22), accent, [0, 0.119, 0.22]);
+  part(group, new THREE.BoxGeometry(0.07, 0.055, 0.08), gunmetal, [0, 0.092, 0.02]);
+  const flash = new THREE.Mesh(
+    new THREE.SphereGeometry(0.1, 8, 5),
+    new THREE.MeshBasicMaterial({
+      color: 0xffcf72,
+      transparent: true,
+      opacity: 0.96,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }),
+  );
+  flash.position.set(0, 0.05, 0.54);
+  flash.scale.set(0.7, 0.7, 2.2);
+  flash.visible = false;
+  flash.userData.noMerge = true;
+  group.add(flash);
+  mergeDirectMeshes(group, { vertexColors: true, material: getWeaponMaterial() });
+  return { group, flash };
+}
+
 export function createDetailedCharacter(options = {}) {
   const variant = options.variant ?? (options.isPlayer ? 'player' : pickDetailedVariant(options.seed ?? Math.random()));
   const source = detailedCharacterModels.get(variant);
@@ -286,14 +318,24 @@ export function createDetailedCharacter(options = {}) {
   } : null;
   let weapon = null;
   if (options.isPlayer && bones.handR) {
-    weapon = createPistol();
-    weapon.group.visible = false;
-    weapon.group.position.set(0, 0.045, -0.015);
+    const pistol = createPistol();
+    const smg = createSmg();
+    const group = new THREE.Group();
+    group.add(pistol.group, smg.group);
+    smg.group.visible = false;
+    group.visible = false;
+    group.position.set(0, 0.045, -0.015);
     // Local hand axes vary between source rigs; this correction aligns the
     // pistol along the forearm instead of floating sideways from the palm.
-    weapon.group.rotation.set(-Math.PI / 2, 0, 0);
-    weapon.group.scale.setScalar(1.05);
-    bones.handR.add(weapon.group);
+    group.rotation.set(-Math.PI / 2, 0, 0);
+    group.scale.setScalar(1.05);
+    bones.handR.add(group);
+    weapon = {
+      group,
+      flash: pistol.flash,
+      variants: { pistol: pistol.group, smg: smg.group },
+      flashes: { pistol: pistol.flash, smg: smg.flash },
+    };
   }
 
   const phaseOffset = options.isPlayer ? 0 : (options.seed ?? Math.random());

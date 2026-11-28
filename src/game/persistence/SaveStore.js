@@ -2,8 +2,9 @@ const DB_NAME = 'vice-horizon';
 const DB_VERSION = 1;
 const STORE_NAME = 'saves';
 const PRIMARY_KEY = 'primary';
-const LOCAL_KEY = 'vice-horizon-save-v2';
-export const SAVE_SCHEMA_VERSION = 2;
+const LOCAL_KEY = 'vice-horizon-save-v3';
+const LEGACY_LOCAL_KEYS = ['vice-horizon-save-v2'];
+export const SAVE_SCHEMA_VERSION = 3;
 
 function clone(value) {
   return value == null ? value : JSON.parse(JSON.stringify(value));
@@ -29,6 +30,19 @@ const migrations = {
       totalEarned: 0,
       totalSpent: 0,
       upgrades: { engine: 0, tires: 0, brakes: 0 },
+    },
+  }),
+  2: (save) => ({
+    ...save,
+    schemaVersion: 3,
+    environment: save.environment ?? { timeOfDay: 18.7, weather: 'clear', weatherTimer: 125 },
+    weapon: save.weapon?.inventory ? save.weapon : {
+      id: 'pistol',
+      equipped: Boolean(save.weapon?.equipped),
+      inventory: {
+        pistol: { ammo: save.weapon?.ammo ?? 12, reserve: save.weapon?.reserve ?? 72 },
+        smg: { ammo: 24, reserve: 96 },
+      },
     },
   }),
 };
@@ -79,14 +93,18 @@ export class SaveStore {
   }
 
   readLocal() {
-    try {
-      const raw = window.localStorage.getItem(LOCAL_KEY);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      return migrateSave(parsed);
-    } catch {
-      return null;
+    let newest = null;
+    for (const key of [LOCAL_KEY, ...LEGACY_LOCAL_KEYS]) {
+      try {
+        const raw = window.localStorage.getItem(key);
+        if (!raw) continue;
+        const parsed = migrateSave(JSON.parse(raw));
+        if (parsed && (!newest || (parsed.savedAt ?? 0) > (newest.savedAt ?? 0))) newest = parsed;
+      } catch {
+        // Try the next storage mirror.
+      }
     }
+    return newest;
   }
 
   writeLocal(save) {
@@ -151,6 +169,7 @@ export class SaveStore {
   async clear() {
     try {
       window.localStorage.removeItem(LOCAL_KEY);
+      for (const key of LEGACY_LOCAL_KEYS) window.localStorage.removeItem(key);
     } catch {
       // Storage can be disabled in private mode.
     }

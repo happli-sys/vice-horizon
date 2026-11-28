@@ -442,6 +442,7 @@ button:focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; }
 }
 .wanted.active { opacity: 1; background: linear-gradient(90deg, rgba(9,7,13,.42), rgba(9,7,13,.78), rgba(9,7,13,.42)); }
 .wanted-label { font: 700 8px/1 var(--font-mono); letter-spacing: .15em; color: rgba(255,232,196,.74); }
+.wanted small { padding-left: 7px; border-left: 1px solid rgba(255,232,196,.18); color: rgba(255,232,196,.52); font: 700 7px/1 var(--font-mono); letter-spacing: .09em; white-space: nowrap; }
 .stars { display: flex; gap: 3px; }
 .stars i { width: 17px; height: 17px; display: block; background: rgba(255,255,255,.18); clip-path: polygon(50% 0, 61% 34%, 97% 35%, 69% 56%, 79% 92%, 50% 70%, 21% 92%, 31% 56%, 3% 35%, 39% 34%); filter: drop-shadow(0 1px 1px rgba(0,0,0,.8)); }
 .stars i.on { background: var(--amber); filter: drop-shadow(0 0 7px rgba(255,200,90,.82)); }
@@ -575,6 +576,36 @@ button:focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; }
   background: radial-gradient(circle, transparent 45%, rgba(255,20,52,.58) 110%);
   opacity: 0;
   transition: opacity 90ms linear;
+}
+.damage-direction {
+  --damage-angle: 0deg;
+  position: absolute;
+  z-index: 24;
+  left: 50%;
+  top: 50%;
+  width: 172px;
+  height: 172px;
+  transform: translate(-50%, -50%) rotate(var(--damage-angle));
+  opacity: 0;
+  pointer-events: none;
+}
+.damage-direction::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 0;
+  width: 74px;
+  height: 15px;
+  transform: translateX(-50%);
+  clip-path: polygon(50% 100%, 0 0, 100% 0);
+  background: linear-gradient(180deg, rgba(255,55,86,.95), rgba(255,55,86,.18));
+  filter: drop-shadow(0 0 11px rgba(255,38,75,.9));
+}
+.damage-direction.active { animation: damage-direction 520ms ease-out; }
+@keyframes damage-direction {
+  0% { opacity: 0; transform: translate(-50%,-50%) rotate(var(--damage-angle)) scale(.82); }
+  16% { opacity: 1; }
+  100% { opacity: 0; transform: translate(-50%,-50%) rotate(var(--damage-angle)) scale(1.12); }
 }
 
 .cinematic-bars { position: absolute; inset: 0; z-index: 15; pointer-events: none; }

@@ -15,6 +15,7 @@ import { MAT } from '../world/materials.js';
 import { AudioEngine } from '../ui/audio.js';
 import { SaveStore, SAVE_SCHEMA_VERSION } from './persistence/SaveStore.js';
 import { CareerSystem } from './systems/CareerSystem.js';
+import { EnvironmentSystem } from './systems/EnvironmentSystem.js';
 import {
   clamp,
   damp,
@@ -224,6 +225,8 @@ export class Game {
     this.vehicles = [];
     this.pedestrians = [];
     this.policeCars = [];
+    this.roadblockCars = [];
+    this.nextRoadblockAt = 0;
     this.pickups = [];
     this.footSpeed = 0;
     this.vehicleSpeed = 0;
@@ -255,15 +258,38 @@ export class Game {
     this.cash = 25480;
     this.health = 100;
     this.armor = 72;
-    this.weapon = {
-      equipped: false,
-      name: 'STINGER PISTOL',
-      ammo: 12,
-      magazineSize: 12,
-      reserve: 72,
-      cooldown: 0,
-      reloading: 0,
+    this.weapons = {
+      pistol: {
+        id: 'pistol',
+        equipped: false,
+        name: 'STINGER PISTOL',
+        ammo: 12,
+        magazineSize: 12,
+        reserve: 72,
+        cooldown: 0,
+        reloading: 0,
+        fireInterval: 0.19,
+        reloadDuration: 1.05,
+        damage: 58,
+        vehicleDamage: 24,
+      },
+      smg: {
+        id: 'smg',
+        equipped: false,
+        name: 'VICE SMG',
+        ammo: 24,
+        magazineSize: 24,
+        reserve: 96,
+        cooldown: 0,
+        reloading: 0,
+        fireInterval: 0.085,
+        reloadDuration: 1.35,
+        damage: 34,
+        vehicleDamage: 19,
+      },
     };
+    this.weaponId = 'pistol';
+    this.weapon = this.weapons.pistol;
     this.lastPedDeathToast = -Infinity;
     this.objectiveState = 'steal';
     this.objectiveTarget = null;
@@ -309,6 +335,7 @@ export class Game {
     this.audio = new AudioEngine();
     this.saveStore = new SaveStore();
     this.career = new CareerSystem();
+    this.environment = new EnvironmentSystem(this);
     this.pendingSave = null;
     this.lastSaveAt = 0;
     this.saveAccumulator = 0;
@@ -476,6 +503,7 @@ export class Game {
       health: this.health,
       armor: this.armor,
       career: this.career.snapshot(),
+      environment: this.environment.snapshot(),
       player: {
         position: this.player.position.toArray(),
         yaw: this.player.rotation.y,
@@ -488,9 +516,13 @@ export class Game {
         mode: this.cameraMode,
       },
       weapon: {
+        id: this.weaponId,
         equipped: this.weapon.equipped,
-        ammo: this.weapon.ammo,
-        reserve: this.weapon.reserve,
+        inventory: Object.fromEntries(Object.entries(this.weapons).map(([id, weapon]) => [id, {
+          ammo: weapon.ammo,
+          reserve: weapon.reserve,
+          equipped: id === this.weaponId ? weapon.equipped : false,
+        }])),
       },
       mission: {
         phase: this.mission.phase,
@@ -576,11 +608,19 @@ export class Game {
     this.health = clamp(Number(save.health) || 100, 1, 100);
     this.armor = clamp(Number(save.armor) || 0, 0, 100);
     this.career.hydrate(save.career);
+    this.environment.hydrate(save.environment);
+    for (const [id, weapon] of Object.entries(this.weapons)) {
+      const saved = save.weapon?.inventory?.[id];
+      weapon.ammo = clamp(Number(saved?.ammo) || 0, 0, weapon.magazineSize);
+      weapon.reserve = Math.max(0, Math.floor(Number(saved?.reserve) || 0));
+      weapon.reloading = 0;
+      weapon.cooldown = 0;
+      weapon.equipped = false;
+    }
+    this.weaponId = this.weapons[save.weapon?.id] ? save.weapon.id : 'pistol';
+    this.weapon = this.weapons[this.weaponId];
     this.weapon.equipped = Boolean(save.weapon?.equipped);
-    this.weapon.ammo = clamp(Number(save.weapon?.ammo) || 0, 0, this.weapon.magazineSize);
-    this.weapon.reserve = Math.max(0, Math.floor(Number(save.weapon?.reserve) || 0));
-    this.weapon.reloading = 0;
-    this.weapon.cooldown = 0;
+    this.syncWeaponVisual();
     this.crouching = Boolean(save.player?.crouching);
     const position = Array.isArray(save.player?.position) ? save.player.position : [this.city.spawn.x, 0, this.city.spawn.z];
     this.player.position.set(position[0], this.city.getGroundHeight(position[0], position[2]), position[2]);
@@ -688,7 +728,8 @@ export class Game {
     }
     this.ui['service-medical'].disabled = this.cash < 120 || this.health >= 100;
     this.ui['service-armor'].disabled = this.cash < 320 || this.armor >= 100;
-    this.ui['service-ammo'].disabled = this.cash < 90 || this.weapon.reserve >= 72;
+    const maxReserve = this.weaponId === 'smg' ? 96 : 72;
+    this.ui['service-ammo'].disabled = this.cash < 90 || this.weapon.reserve >= maxReserve;
     const carData = this.playerCar?.userData.vehicle;
     this.ui['service-repair'].textContent = carData ? `修车 $${formatMoney(260)}` : '修车（需在车内）';
     this.ui['service-repair'].disabled = !carData || this.cash < 260 || carData.health >= 100 || carData.destroyed;
@@ -728,12 +769,13 @@ export class Game {
   }
 
   purchaseAmmo() {
-    if (this.weapon.reserve >= 72) return this.toast('备用弹药已经满了');
+    const maxReserve = this.weaponId === 'smg' ? 96 : 72;
+    if (this.weapon.reserve >= maxReserve) return this.toast('备用弹药已经满了');
     if (!this.spendCash(90)) return;
-    this.weapon.reserve = 72;
+    this.weapon.reserve = maxReserve;
     this.weapon.ammo = this.weapon.magazineSize;
     this.updateWeaponHud();
-    this.finishPurchase('弹药补充完成 · <b>72 + 12</b>');
+    this.finishPurchase(`弹药补充完成 · <b>${maxReserve} + ${this.weapon.magazineSize}</b>`);
   }
 
   purchaseRepair() {
@@ -768,9 +810,13 @@ export class Game {
     this.cash = 25480;
     this.health = 100;
     this.armor = 72;
-    this.weapon.ammo = this.weapon.magazineSize;
-    this.weapon.reserve = 72;
-    this.weapon.equipped = false;
+    for (const [id, weapon] of Object.entries(this.weapons)) {
+      weapon.ammo = weapon.magazineSize;
+      weapon.reserve = id === 'smg' ? 96 : 72;
+      weapon.equipped = false;
+    }
+    this.weaponId = 'pistol';
+    this.weapon = this.weapons.pistol;
     this.contractTotalEarned = 0;
     this.respawn('已重置生涯');
     this.setPaused(false);
@@ -1325,6 +1371,7 @@ export class Game {
     this.renderer.shadowMap.autoUpdate = false;
     this.renderer.shadowMap.needsUpdate = true;
     this.buildMinimapBase();
+    this.environment.initialize();
   }
 
   snapRoadPoint(x, z) {
@@ -1551,6 +1598,7 @@ export class Game {
       const car = this.createCarAt('police', 0xe9edf2, policeA.x + (i ? 8 : -8), policeA.z - 95 - i * 32, Math.PI, true);
       car.userData.traffic = true;
       car.userData.police = true;
+      car.userData.policeIndex = i;
       car.userData.vehicle.speed = 8;
       this.policeCars.push(car);
     }
@@ -1599,7 +1647,15 @@ export class Game {
         });
         npc.position.set(sample.x + randRange(this.rng, -0.7, 0.7), this.city.getGroundHeight(sample.x, sample.z), sample.z + randRange(this.rng, -0.7, 0.7));
         npc.rotation.y = sample.yaw + (direction < 0 ? Math.PI : 0);
-        npc.userData.route = { path: route.points, length, progress, direction };
+        npc.userData.route = {
+          path: route.points,
+          length,
+          progress,
+          direction,
+          crossing: Boolean(route.crossing),
+          signalAxis: route.signalAxis,
+          intersection: route.intersection,
+        };
         npc.userData.walkSpeed = 0.9 + this.rng() * 0.68;
         npc.userData.phase = this.rng() * 10;
         npc.userData.health = 100;
@@ -1739,6 +1795,19 @@ export class Game {
     this.tracerTimer = 0;
     this.muzzleFlashTimer = 0;
     this.scene.add(this.tracer);
+    const policeGeometry = new THREE.BufferGeometry();
+    policeGeometry.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(6), 3));
+    this.policeTracer = new THREE.Line(policeGeometry, new THREE.LineBasicMaterial({
+      color: 0xff365d,
+      transparent: true,
+      opacity: 0.9,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }));
+    this.policeTracer.frustumCulled = false;
+    this.policeTracer.visible = false;
+    this.policeTracerTimer = 0;
+    this.scene.add(this.policeTracer);
   }
 
   createPickups() {
@@ -1848,6 +1917,7 @@ export class Game {
     this.ui['ammo-clip'].textContent = String(weapon.ammo);
     this.ui['ammo-reserve'].textContent = String(weapon.reserve);
     this.ui['weapon-hud'].classList.toggle('reloading', weapon.reloading > 0);
+    if (this.ui['weapon-button']) this.ui['weapon-button'].textContent = `武器：${this.weaponId === 'smg' ? 'SMG' : '手枪'}`;
   }
 
   setWeaponEquipped(equipped) {
@@ -1860,8 +1930,7 @@ export class Game {
       this.weapon.reloading = 0;
       cancelCharacterAction(this.player, 0.08);
     }
-    const rig = this.player?.userData.rig;
-    if (rig?.weapon) rig.weapon.group.visible = this.weapon.equipped;
+    this.syncWeaponVisual();
     this.ui['weapon-hud'].classList.toggle('visible', this.weapon.equipped && this.mode === 'foot');
     this.ui.reticle.classList.toggle('armed', this.weapon.equipped && this.mode === 'foot');
     this.updateWeaponHud();
@@ -1872,7 +1941,34 @@ export class Game {
   toggleWeapon() {
     if (!this.started || this.paused) return;
     this.setWeaponEquipped(!this.weapon.equipped);
-    if (this.weapon.equipped) this.toast('<b>STINGER PISTOL</b> · 已拔枪');
+    if (this.weapon.equipped) this.toast(`<b>${this.weapon.name}</b> · 已拔枪`);
+  }
+
+  syncWeaponVisual() {
+    const rig = this.player?.userData.rig;
+    const weaponRig = rig?.weapon;
+    if (!weaponRig) return;
+    for (const [id, variant] of Object.entries(weaponRig.variants ?? {})) {
+      variant.visible = id === this.weaponId;
+    }
+    weaponRig.flash = weaponRig.flashes?.[this.weaponId] ?? weaponRig.flash;
+    weaponRig.group.visible = this.weapon.equipped;
+  }
+
+  cycleWeapon() {
+    if (!this.started || this.carjackState) return;
+    const equipped = this.weapon.equipped;
+    this.weapon.equipped = false;
+    this.weapon.reloading = 0;
+    this.weapon.cooldown = 0;
+    this.weaponId = this.weaponId === 'pistol' ? 'smg' : 'pistol';
+    this.weapon = this.weapons[this.weaponId];
+    this.weapon.equipped = equipped;
+    this.syncWeaponVisual();
+    this.updateWeaponHud();
+    this.updateTouchHud();
+    this.audio.tone(this.weaponId === 'smg' ? 360 : 300, 0.055, 'triangle', 0.018);
+    this.toast(`武器：<b>${this.weapon.name}</b>`);
   }
 
   jump() {
@@ -2065,6 +2161,7 @@ export class Game {
     const playerDistance = playerPoint.distanceTo(damageOrigin);
     if (playerDistance < 14) {
       this.health = clamp(this.health - (1 - playerDistance / 14) * 88, 0, 100);
+      this.showDamageDirection(damageOrigin);
       this.cameraShake = Math.max(this.cameraShake, 1.5);
       this.damageFlash = 1;
       if (this.health <= 0) {
@@ -2084,7 +2181,7 @@ export class Game {
     if (!this.started || this.paused || this.mode !== 'foot' || !weapon.equipped) return;
     if (weapon.reloading > 0 || weapon.ammo >= weapon.magazineSize || weapon.reserve <= 0) return;
     const duration = playCharacterAction(this.player, 'Reload', { fade: 0.1, timeScale: 1.2 });
-    weapon.reloading = duration || 1.05;
+    weapon.reloading = duration || weapon.reloadDuration || 1.05;
     this.updateWeaponHud();
     this.audio.tone(170, 0.08, 'square', 0.02);
   }
@@ -2111,6 +2208,10 @@ export class Game {
     if (this.tracerTimer > 0) {
       this.tracerTimer -= dt;
       if (this.tracerTimer <= 0) this.tracer.visible = false;
+    }
+    if (this.policeTracerTimer > 0) {
+      this.policeTracerTimer -= dt;
+      if (this.policeTracerTimer <= 0) this.policeTracer.visible = false;
     }
   }
 
@@ -2201,13 +2302,13 @@ export class Game {
       return;
     }
     weapon.ammo -= 1;
-    weapon.cooldown = 0.19;
+    weapon.cooldown = weapon.fireInterval;
     playCharacterAction(this.player, 'Shoot', { fade: 0.025, timeScale: 2.1 });
     this.updateWeaponHud();
     this.audio.gunshot();
     this.cameraShake = Math.max(this.cameraShake, 0.055);
     this.cameraPitch = clamp(this.cameraPitch + 0.015, 0.04, 0.72);
-    this.muzzleFlashTimer = 0.055;
+    this.muzzleFlashTimer = weapon.id === 'smg' ? 0.038 : 0.055;
     if (this.heat < 1) this.setWanted(1);
 
     for (const npc of this.pedestrians) {
@@ -2235,13 +2336,13 @@ export class Game {
     const vehicleDistance = vehicleTarget ? vehicleTarget.point.distanceTo(origin) : Infinity;
     if (vehicleTarget && vehicleDistance < targetDistance) {
       end.copy(vehicleTarget.point);
-      this.damageVehicle(vehicleTarget.car, 24, 'gun', end);
+      this.damageVehicle(vehicleTarget.car, weapon.vehicleDamage, 'gun', end);
       this.effects?.emitImpact(end, direction.clone().negate(), 0xffb45e, 5);
       this.cameraShake = Math.max(this.cameraShake, 0.022);
     } else if (target) {
       end.set(target.position.x, target.position.y + 1.0, target.position.z);
       const impulse = end.clone().sub(this.player.position).setY(0).normalize().multiplyScalar(2.8);
-      this.damagePedestrian(target, 58, 'gun', impulse);
+      this.damagePedestrian(target, weapon.damage, 'gun', impulse);
     } else {
       const obstacleDistance = this.shotObstacleDistance(origin, direction, 58);
       end.copy(origin).addScaledVector(direction, obstacleDistance);
@@ -2262,15 +2363,15 @@ export class Game {
       'contract-streak', 'contract-timer-fill',
       'map-district', 'map-street', 'health-fill', 'armor-fill', 'drive-hud', 'speed-ring',
       'speed-value', 'car-label', 'gear', 'car-health-fill', 'car-condition', 'radio-station', 'radio-track', 'weapon-hud', 'weapon-name', 'ammo-clip', 'ammo-reserve',
-      'wallet', 'wanted', 'stars', 'reticle', 'prompt',
+      'wallet', 'wanted', 'stars', 'wanted-copy', 'reticle', 'prompt',
       'prompt-copy', 'toast-stack', 'subtitle', 'start-screen', 'start-button', 'pause-screen',
       'resume-button', 'quality-button', 'reset-button', 'help-button', 'sound-button', 'debug-stats',
-      'damage-vignette', 'minimap', 'touch-action', 'touch-fire', 'touch-brake', 'touch-stick', 'touch-knob',
+      'damage-vignette', 'damage-direction', 'minimap', 'touch-action', 'touch-fire', 'touch-brake', 'touch-stick', 'touch-knob',
       'touch-weapon', 'orientation-hint', 'cinematic-bars', 'runtime-diag', 'haptic-button',
       'career-level', 'start-save-meta', 'new-game-button', 'save-button', 'career-rank', 'career-xp',
       'career-xp-fill', 'career-ledger', 'service-medical', 'service-armor', 'service-ammo', 'service-repair',
       'upgrade-engine', 'upgrade-tires', 'upgrade-brakes', 'race-hud', 'race-status', 'race-time', 'race-checkpoint',
-      'race-place', 'race-button',
+      'race-place', 'race-button', 'time-button', 'weather-button', 'weapon-button',
     ];
     ids.forEach((id) => {
       this.ui[id] = document.getElementById(id);
@@ -2286,6 +2387,9 @@ export class Game {
     this.ui['new-game-button'].addEventListener('click', () => this.handleNewGameRequest());
     this.ui['resume-button'].addEventListener('click', () => this.setPaused(false));
     this.ui['quality-button'].addEventListener('click', () => this.toggleQuality());
+    this.ui['time-button'].addEventListener('click', () => this.environment.cycleTimePreset());
+    this.ui['weather-button'].addEventListener('click', () => this.environment.cycleWeather());
+    this.ui['weapon-button'].addEventListener('click', () => this.cycleWeapon());
     this.ui['haptic-button'].addEventListener('click', () => this.toggleHaptics());
     this.ui['save-button'].addEventListener('click', () => this.saveNow('manual', { silent: false }));
     this.ui['race-button'].addEventListener('click', () => {
@@ -2308,6 +2412,7 @@ export class Game {
     this.ui['sound-button'].addEventListener('click', () => this.toggleMute());
     this.updateQualityButton();
     this.updateHapticsButton();
+    this.environment.updateHud(true);
     this.updateCareerHud();
     this.updateTouchHud();
     this.updateActionLabels();
@@ -2330,6 +2435,7 @@ export class Game {
       if (event.repeat) return;
       if (event.code === 'KeyE') this.interact();
       if (event.code === 'Digit1') this.toggleWeapon();
+      if (event.code === 'Digit2') this.cycleWeapon();
       if (event.code === 'KeyF') {
         if (this.weapon.equipped) this.fireWeapon();
         else this.melee();
@@ -2338,6 +2444,8 @@ export class Game {
       if (event.code === 'KeyC') this.toggleCrouch();
       if (event.code === 'KeyV') this.toggleCameraView();
       if (event.code === 'KeyX') this.cycleRadio();
+      if (event.code === 'KeyT') this.environment.cycleTimePreset();
+      if (event.code === 'KeyY') this.environment.cycleWeather();
       if (this.debugMode && event.code === 'KeyL') {
         const px = this.player.position.x + Math.sin(this.cameraYaw) * 6;
         const pz = this.player.position.z + Math.cos(this.cameraYaw) * 6;
@@ -2495,6 +2603,7 @@ export class Game {
     fire.textContent = this.weapon.equipped ? 'FIRE' : 'HIT';
     fire.classList.toggle('visible', this.touchMode && onFoot && !busy);
     weapon.hidden = !(this.touchMode && onFoot && !busy);
+    weapon.textContent = this.weaponId === 'smg' ? 'SMG' : 'GUN';
     weapon.classList.toggle('armed', this.weapon.equipped);
     weapon.setAttribute('aria-pressed', String(this.weapon.equipped));
   }
@@ -2516,6 +2625,17 @@ export class Game {
   haptic(pattern = 10) {
     if (!this.touchMode || !this.hapticsEnabled || typeof navigator.vibrate !== 'function') return;
     navigator.vibrate(pattern);
+  }
+
+  showDamageDirection(source) {
+    const indicator = this.ui['damage-direction'];
+    if (!indicator || !source) return;
+    const target = this.mode === 'vehicle' && this.playerCar ? this.playerCar.position : this.player.position;
+    const angle = Math.atan2(source.x - target.x, source.z - target.z) - this.cameraYaw;
+    indicator.style.setProperty('--damage-angle', `${angle * (180 / Math.PI)}deg`);
+    indicator.classList.remove('active');
+    void indicator.offsetWidth;
+    indicator.classList.add('active');
   }
 
   toggleHaptics() {
@@ -2658,7 +2778,7 @@ export class Game {
       fire.classList.add('is-pressed');
       attack();
       this.haptic(9);
-      fireRepeat = window.setInterval(attack, this.weapon.equipped ? 215 : 480);
+      fireRepeat = window.setInterval(attack, this.weapon.equipped ? Math.max(75, this.weapon.fireInterval * 1000) : 480);
     });
     fire.addEventListener('pointerup', stopFire);
     fire.addEventListener('pointercancel', stopFire);
@@ -2981,6 +3101,7 @@ export class Game {
       `${frameMs.toFixed(1)}ms · U ${update.toFixed(1)} / R ${render.toFixed(1)} · ${this.renderScale.toFixed(2)}×`,
       `DPR ${(window.devicePixelRatio || 1).toFixed(2)} · render ${this.canvasPixelRatio.toFixed(2)}× · ${canvas.width}×${canvas.height}`,
       `Bloom ${this.bloomPass?.enabled ? 'on' : 'off'} · ${rigType} · SW ${sw}${errors}`,
+      `ENV ${this.environment?.clockLabel() ?? '--:--'} · ${this.environment?.weatherLabel() ?? '--'} · rain ${((this.environment?.rainBlend ?? 0) * 100).toFixed(0)}% · heat ${this.heat}`,
       bootMs ? `boot ${(bootMs / 1000).toFixed(1)}s · ${rendererName}` : rendererName,
     ].join('\n');
     this.diagAccumulator = 0;
@@ -3358,33 +3479,150 @@ export class Game {
         this.policeActive = false;
         this.policeRespondAt = this.elapsed + 4.5;
         this.audio.setHeat(0);
+      } else if (this.policeActive) {
+        this.refreshPoliceResponse();
       }
+      if (this.heat >= 3 && !this.nextRoadblockAt) {
+        this.nextRoadblockAt = this.elapsed + Math.max(12, 25 - this.heat * 2);
+      }
+      if (this.heat < 3) this.clearPoliceRoadblock();
     } else {
       this.heatTimer = 0;
-      this.policeActive = false;
-      this.policeRespondAt = 0;
-      this.audio.setHeat(0);
-      this.policeCars.forEach((car) => { car.userData.vehicle.chasing = false; });
+      this.clearPoliceResponse();
     }
+    this.updateWantedHud();
+  }
+
+  policeUnitsForHeat() {
+    return [0, 2, 3, 5, 6, 7][clamp(Math.ceil(this.heat), 0, 5)] ?? 0;
+  }
+
+  ensurePoliceUnits(count) {
+    while (this.policeCars.length < count) {
+      const index = this.policeCars.length;
+      const car = this.createCarAt('police', 0xe9edf2, this.city.spawn.x - 90 - index * 6, this.city.spawn.z - 180, Math.PI, true);
+      car.userData.police = true;
+      car.userData.policeIndex = index;
+      car.userData.traffic = false;
+      car.userData.route = null;
+      car.userData.vehicle.speed = 0;
+      car.userData.vehicle.chasing = false;
+      car.visible = false;
+      this.policeCars.push(car);
+    }
+  }
+
+  refreshPoliceResponse() {
+    if (!this.policeActive) return;
+    const activeCount = this.policeUnitsForHeat();
+    this.ensurePoliceUnits(activeCount);
+    const target = this.mode === 'vehicle' && this.playerCar ? this.playerCar.position : this.player.position;
+    const heading = this.mode === 'vehicle' && this.playerCar ? this.playerCar.rotation.y : this.cameraYaw;
+    const behindX = target.x - Math.sin(heading) * 92;
+    const behindZ = target.z - Math.cos(heading) * 92;
+    this.policeCars.forEach((car, index) => {
+      const data = car.userData.vehicle;
+      const active = index < activeCount;
+      const wasChasing = Boolean(data.chasing);
+      car.userData.policeUnitActive = active;
+      data.chasing = active;
+      if (!active) {
+        data.speed = 0;
+        car.visible = false;
+        return;
+      }
+      car.visible = true;
+      car.userData.traffic = false;
+      car.userData.route = null;
+      if (!wasChasing) {
+        const lane = (index % 2 === 0 ? -1 : 1) * (4.8 + Math.floor(index / 2) * 2.8);
+        car.position.set(
+          clamp(behindX + Math.cos(heading) * lane, this.worldBounds.minX + 10, this.waterEdgeX - 10),
+          0.16,
+          clamp(behindZ + Math.floor(index / 2) * 12, this.worldBounds.minZ + 10, this.worldBounds.maxZ - 10),
+        );
+        car.rotation.y = heading;
+        data.speed = 15;
+      }
+    });
+    this.updateWantedHud();
+  }
+
+  clearPoliceResponse() {
+    this.policeActive = false;
+    this.policeRespondAt = 0;
+    this.nextRoadblockAt = 0;
+    this.audio.setHeat(0);
+    for (const car of this.policeCars) {
+      car.userData.vehicle.chasing = false;
+      car.userData.policeUnitActive = false;
+      car.userData.vehicle.speed = 0;
+      car.visible = false;
+    }
+    this.clearPoliceRoadblock();
+    this.updateWantedHud();
   }
 
   activatePolice() {
     if (this.policeActive) return;
     this.policeActive = true;
     this.audio.setHeat(this.heat);
+    if (this.heat >= 3) this.nextRoadblockAt = this.elapsed + Math.max(12, 25 - this.heat * 2);
+    this.refreshPoliceResponse();
+    this.toast(`<b>通缉 ${this.heat} 星</b> · ${this.policeUnitsForHeat()} 辆警车响应`);
+  }
+
+  updateWantedHud() {
+    if (!this.ui['wanted-copy']) return;
+    const units = this.policeCars.filter((car) => car.userData.vehicle.chasing).length;
+    this.ui['wanted-copy'].textContent = this.heat <= 0
+      ? 'CLEAR'
+      : `${units} UNITS · ${this.roadblockCars.length ? 'ROADBLOCK' : this.heat >= 4 ? 'PURSUIT' : 'PATROL'}`;
+  }
+
+  spawnPoliceRoadblock() {
+    if (this.heat < 3 || this.roadblockCars.length) return;
     const target = this.mode === 'vehicle' && this.playerCar ? this.playerCar.position : this.player.position;
     const heading = this.mode === 'vehicle' && this.playerCar ? this.playerCar.rotation.y : this.cameraYaw;
-    const behindX = target.x - Math.sin(heading) * 82;
-    const behindZ = target.z - Math.cos(heading) * 82;
-    this.policeCars.forEach((car, index) => {
-      const data = car.userData.vehicle;
-      data.chasing = true;
-      data.route = null;
+    const forward = new THREE.Vector3(Math.sin(heading), 0, Math.cos(heading));
+    const right = new THREE.Vector3(Math.cos(heading), 0, -Math.sin(heading));
+    const center = target.clone().addScaledVector(forward, 78);
+    for (let i = 0; i < 2; i += 1) {
+      const position = center.clone().addScaledVector(right, i ? 3.5 : -3.5);
+      position.x = clamp(position.x, this.worldBounds.minX + 4, this.waterEdgeX - 4);
+      position.z = clamp(position.z, this.worldBounds.minZ + 4, this.worldBounds.maxZ - 4);
+      const car = this.createCarAt('police', 0xe9edf2, position.x, position.z, heading + Math.PI / 2, true);
+      car.userData.police = true;
+      car.userData.roadblock = true;
       car.userData.traffic = false;
-      car.position.set(behindX + (index ? 5.2 : -5.2), 0.16, behindZ + index * 12);
-      car.rotation.y = heading;
-      data.speed = 14;
-    });
+      car.userData.parked = true;
+      car.userData.route = null;
+      car.userData.vehicle.chasing = false;
+      car.userData.vehicle.speed = 0;
+      this.roadblockCars.push(car);
+    }
+    this.nextRoadblockAt = this.elapsed + 24;
+    this.audio.tone(72, 0.2, 'square', 0.04);
+    this.toast('<b>POLICE ROADBLOCK</b> · 前方道路封锁');
+    this.updateWantedHud();
+  }
+
+  clearPoliceRoadblock() {
+    if (!this.roadblockCars.length) {
+      this.nextRoadblockAt = this.heat >= 3 ? this.elapsed + 18 : 0;
+      this.updateWantedHud();
+      return;
+    }
+    const blocked = new Set(this.roadblockCars);
+    for (const car of this.roadblockCars) {
+      releaseBlobShadows(car);
+      disposeVehicleGeometry(car);
+      this.scene.remove(car);
+    }
+    this.vehicles = this.vehicles.filter((car) => !blocked.has(car));
+    this.roadblockCars = [];
+    this.nextRoadblockAt = this.heat >= 3 ? this.elapsed + 18 : 0;
+    this.updateWantedHud();
   }
 
   formatContractTime(seconds) {
@@ -3610,6 +3848,10 @@ export class Game {
     this.updatePedestrians(dt);
     this.updateAmbientPopulation(dt);
     this.updatePolice(dt);
+    if (this.health <= 0) {
+      this.respawn('WASTED');
+      return;
+    }
     this.updateHeat(dt);
     this.updateMission(dt);
     this.updateInteractionPrompt();
@@ -3881,10 +4123,11 @@ export class Game {
       return;
     }
     const upgrades = this.career.stats().driving;
+    const rainGrip = this.environment?.rainBlend ?? 0;
     const acceleration = config.acceleration * upgrades.acceleration;
-    const brakePower = config.brakePower * upgrades.braking;
-    const maxSpeed = config.maxSpeed * upgrades.maxSpeed;
-    const handling = config.handling * upgrades.handling;
+    const brakePower = config.brakePower * upgrades.braking * (1 - rainGrip * 0.12);
+    const maxSpeed = config.maxSpeed * upgrades.maxSpeed * (1 - rainGrip * 0.025);
+    const handling = config.handling * upgrades.handling * (1 - rainGrip * 0.14);
     const throttle = this.getThrottle();
     const steering = this.getSteering();
     const handbrake = Boolean(this.keys.Space || this.touch.brake);
@@ -4048,6 +4291,7 @@ export class Game {
         );
         if (impact > 6.5) {
           this.health = clamp(this.health - impact * 0.44, 0, 100);
+          this.showDamageDirection(new THREE.Vector3(car.position.x + forward.x * 5, car.position.y, car.position.z + forward.z * 5));
           this.audio.tone(70, 0.12, 'square', 0.05);
         }
       }
@@ -4242,6 +4486,9 @@ export class Game {
         }
       }
       if (intersection !== null) {
+        if (signedDistance > 0 && signedDistance < 15 && !this.trafficSignalAllows(route.axis, intersection)) {
+          targetSpeed = 0;
+        }
         const key = route.axis === 'z' ? `${route.center}:${intersection}` : `${intersection}:${route.center}`;
         const holder = this.intersectionReservations.get(key);
         if (holder && holder !== car && this.elapsed - holder.userData.reservationTime < 7.5) {
@@ -4332,6 +4579,14 @@ export class Game {
         }
       }
     }
+  }
+
+  trafficSignalAllows(axis, intersection) {
+    const phase = (this.elapsed + Math.abs(intersection * 0.013)) % 18;
+    if (phase < 7.5) return axis === 'z';
+    if (phase < 9.5) return false;
+    if (phase < 16.5) return axis === 'x';
+    return false;
   }
 
   resumePedestrianWalk(npc) {
@@ -4447,7 +4702,15 @@ export class Game {
         const direction = this.rng() > 0.5 ? 1 : -1;
         npc.position.set(sample.x, this.city.getGroundHeight(sample.x, sample.z), sample.z);
         npc.rotation.y = sample.yaw + (direction < 0 ? Math.PI : 0);
-        npc.userData.route = { path: route.points, length, progress, direction };
+        npc.userData.route = {
+          path: route.points,
+          length,
+          progress,
+          direction,
+          crossing: Boolean(route.crossing),
+          signalAxis: route.signalAxis,
+          intersection: route.intersection,
+        };
         npc.userData.walkSpeed = 0.88 + this.rng() * 0.58;
         npc.userData.phase = this.rng() * 10;
         npc.userData.behavior = null;
@@ -4604,20 +4867,33 @@ export class Game {
         } else if (route?.path) {
           const dir = route.direction;
           const walkSpeed = npc.userData.walkSpeed;
-          route.progress += dir * walkSpeed * dt;
-          if (route.progress >= route.length) {
-            route.progress = route.length - 0.01;
-            route.direction = -1;
-          } else if (route.progress <= 0) {
-            route.progress = 0.01;
-            route.direction = 1;
-          }
           const walk = samplePath(route.path, route.progress);
-          npc.position.x = walk.x;
-          npc.position.z = walk.z;
+          const atEdge = (dir > 0 && route.progress < 1.25) || (dir < 0 && route.progress > route.length - 1.25);
+          const waitingForSignal = route.crossing && atEdge
+            && this.trafficSignalAllows(route.signalAxis, route.intersection ?? walk.x);
+          if (waitingForSignal) {
+            speed = 0;
+            facing = walk.yaw + (dir < 0 ? Math.PI : 0);
+          } else {
+            route.progress += dir * walkSpeed * dt;
+            if (route.progress >= route.length) {
+              route.progress = route.length - 0.01;
+              route.direction = -1;
+            } else if (route.progress <= 0) {
+              route.progress = 0.01;
+              route.direction = 1;
+            }
+            const advanced = samplePath(route.path, route.progress);
+            npc.position.x = advanced.x;
+            npc.position.z = advanced.z;
+            facing = advanced.yaw + (route.direction < 0 ? Math.PI : 0);
+            speed = walkSpeed;
+          }
           npc.position.y = damp(npc.position.y, this.city.getGroundHeight(walk.x, walk.z), 10, dt);
-          facing = walk.yaw + (route.direction < 0 ? Math.PI : 0);
-          speed = walkSpeed;
+          if (waitingForSignal) {
+            npc.position.x = walk.x;
+            npc.position.z = walk.z;
+          }
         } else if (route) {
           const target = route.points[route.index];
           const targetX = Array.isArray(target) ? target[0] : target.x;
@@ -4765,6 +5041,12 @@ export class Game {
       else return;
     }
     const target = this.mode === 'vehicle' && this.playerCar ? this.playerCar.position : this.player.position;
+    if (this.heat >= 3) {
+      if (this.roadblockCars.length && this.roadblockCars.every((car) => car.position.distanceTo(target) > 235)) {
+        this.clearPoliceRoadblock();
+      }
+      if (!this.roadblockCars.length && this.elapsed >= this.nextRoadblockAt) this.spawnPoliceRoadblock();
+    }
     let nearest = Infinity;
     for (const car of this.policeCars) {
       const data = car.userData.vehicle;
@@ -4809,6 +5091,11 @@ export class Game {
       }
       car.position.y = this.city.getGroundHeight(car.position.x, car.position.z);
       updateVehicleVisual(car, data.speed, 0, dt);
+      if (distance < 34) this.policeShoot(car, distance);
+    }
+    for (const car of this.roadblockCars) {
+      const distance = car.position.distanceTo(target);
+      if (distance < 38) this.policeShoot(car, distance);
     }
 
     if (this.mode === 'foot' && nearest < 4.4) this.bustedTimer += dt;
@@ -4817,6 +5104,45 @@ export class Game {
       this.bustedTimer = 0;
       this.respawn('BUSTED');
     }
+  }
+
+  policeShoot(car, distance) {
+    if (this.heat < 2 || this.elapsed < (car.userData.nextPoliceShotAt ?? 0)) return;
+    const data = car.userData.vehicle;
+    car.userData.nextPoliceShotAt = this.elapsed + Math.max(0.72, 1.48 - this.heat * 0.1 - (car.userData.roadblock ? 0.18 : 0));
+    const target = this.mode === 'vehicle' && this.playerCar ? this.playerCar.position : this.player.position;
+    const origin = this.temp.v1.set(car.position.x, car.position.y + 0.92, car.position.z);
+    const end = this.temp.v2.set(target.x, target.y + (this.mode === 'vehicle' ? 0.72 : 1.05), target.z);
+    const direction = this.temp.v3.copy(end).sub(origin);
+    const targetDistance = direction.length();
+    if (targetDistance < 1) return;
+    direction.multiplyScalar(1 / targetDistance);
+    if (this.shotObstacleDistance(origin, direction, targetDistance + 1) < targetDistance - 1) return;
+    const positions = this.policeTracer.geometry.attributes.position;
+    positions.setXYZ(0, origin.x, origin.y, origin.z);
+    positions.setXYZ(1, end.x, end.y, end.z);
+    positions.needsUpdate = true;
+    this.policeTracer.geometry.computeBoundingSphere();
+    this.policeTracer.visible = true;
+    this.policeTracerTimer = 0.075;
+    this.audio.tone(68 + this.heat * 3, 0.055, 'square', 0.012);
+    const chance = clamp(0.42 + this.heat * 0.085 - distance * 0.005, 0.28, 0.86);
+    if (this.rng() > chance) {
+      this.effects?.emitImpact(end, direction.clone().negate(), 0xff8b72, 3);
+      return;
+    }
+    let damage = 1.7 + this.heat * 0.85;
+    const absorbed = Math.min(this.armor, damage);
+    this.armor = Math.max(0, this.armor - absorbed);
+    damage -= absorbed;
+    this.health = clamp(this.health - damage, 0, 100);
+    this.damageFlash = Math.max(this.damageFlash, 0.62);
+    this.cameraShake = Math.max(this.cameraShake, 0.09);
+    this.showDamageDirection(car.position);
+    this.effects?.emitImpact(end, direction.clone().negate(), 0xff405d, 7);
+    if (this.playerCar) this.damageVehicle(this.playerCar, 1.2 + this.heat * 0.35, 'gun', end);
+    this.updateHud();
+    this.haptic(22);
   }
 
   updateHeat(dt) {
@@ -4879,7 +5205,9 @@ export class Game {
     const district = this.city.districtAt(position.x, position.z);
     const street = this.city.nearestStreet(position.x, position.z);
     this.ui['location-name'].textContent = district;
-    this.ui['district-line'].textContent = `VICE HORIZON · 18:42 · ${street}`;
+    const clock = this.environment?.clockLabel() ?? '18:42';
+    const weather = this.environment?.weatherLabel() ?? '晴朗';
+    this.ui['district-line'].textContent = `VICE HORIZON · ${clock} · ${weather} · ${street}`;
     this.ui['map-district'].textContent = district;
     this.ui['map-street'].textContent = street;
     this.ui['health-fill'].style.width = `${this.health}%`;
@@ -5214,11 +5542,16 @@ export class Game {
     this.onGround = true;
     this.health = 100;
     this.armor = 0;
-    this.weapon.equipped = false;
-    this.weapon.ammo = this.weapon.magazineSize;
-    this.weapon.reserve = 72;
-    this.weapon.reloading = 0;
-    this.weapon.cooldown = 0;
+    for (const [id, weapon] of Object.entries(this.weapons)) {
+      weapon.equipped = false;
+      weapon.ammo = weapon.magazineSize;
+      weapon.reserve = id === 'smg' ? 96 : 72;
+      weapon.reloading = 0;
+      weapon.cooldown = 0;
+    }
+    this.weaponId = 'pistol';
+    this.weapon = this.weapons.pistol;
+    this.syncWeaponVisual();
     const playerRig = this.player.userData.rig;
     cancelCharacterAction(this.player, 0.08);
     if (playerRig?.weapon) playerRig.weapon.group.visible = false;
@@ -5593,6 +5926,7 @@ export class Game {
     const updateEnd = performance.now();
     const focusPosition = this.mode === 'vehicle' && this.playerCar ? this.playerCar.position : this.player.position;
     this.city.update(this.elapsed, focusPosition);
+    this.environment?.update(dt);
     updateBlobShadows(this.camera);
     this.scene.userData.cameraPosition = this.camera.position;
     let sunVisibility = 0;
@@ -5607,7 +5941,8 @@ export class Game {
         this.cinematicGradePass.uniforms.sunVisible.value = 0;
       }
     }
-    this.renderer.toneMappingExposure = damp(this.renderer.toneMappingExposure, 1.05 - sunVisibility * 0.11 + this.damageFlash * 0.3, 3, dt);
+    const environmentExposure = this.environment?.targetExposure ?? 1.05;
+    this.renderer.toneMappingExposure = damp(this.renderer.toneMappingExposure, environmentExposure - sunVisibility * 0.045 + this.damageFlash * 0.3, 3, dt);
     if (this.cinematicGradePass) {
       this.cinematicGradePass.uniforms.time.value = this.elapsed;
       this.cinematicGradePass.uniforms.intensity.value = 1 - Math.min(0.45, this.damageFlash * 0.3);

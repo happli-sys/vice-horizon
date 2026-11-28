@@ -2434,6 +2434,7 @@ function createStreetTrees(parent, roads, propColliders) {
 
 function createTrafficLights(parent, roads, propColliders) {
   const selected = roads.filter((road) => road.c >= 4 && road.p.length >= 2).slice(0, 42);
+  const signalSpecs = [];
   for (const road of selected) {
     const length = polylineLength(road.p);
     if (length < 60) continue;
@@ -2455,8 +2456,52 @@ function createTrafficLights(parent, roads, propColliders) {
       group.add(lens);
     }
     mergeStaticGroup(group);
+    const axis = Math.abs(Math.sin(sample.yaw)) > Math.abs(Math.cos(sample.yaw)) ? 'z' : 'x';
+    const lampOffset = new THREE.Vector3(1.25, 4.78, 0.18).applyAxisAngle(new THREE.Vector3(0, 1, 0), sample.yaw);
+    signalSpecs.push({
+      x: sample.x + lampOffset.x,
+      y: lampOffset.y,
+      z: sample.z + lampOffset.z,
+      axis,
+      intersection: axis === 'z' ? sample.x : sample.z,
+    });
     propColliders.push({ minX: sample.x - 0.25, maxX: sample.x + 0.25, minZ: sample.z - 0.25, maxZ: sample.z + 0.25, height: 5.3 });
   }
+  const signalMesh = new THREE.InstancedMesh(
+    new THREE.SphereGeometry(0.16, 10, 7),
+    new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }),
+    signalSpecs.length,
+  );
+  signalMesh.name = 'DynamicTrafficSignals';
+  signalMesh.userData.noMerge = true;
+  signalMesh.frustumCulled = false;
+  const dummy = new THREE.Object3D();
+  signalSpecs.forEach((signal, index) => {
+    dummy.position.set(signal.x, signal.y, signal.z);
+    dummy.updateMatrix();
+    signalMesh.setMatrixAt(index, dummy.matrix);
+    signalMesh.setColorAt(index, new THREE.Color(0xff365d));
+  });
+  signalMesh.instanceMatrix.needsUpdate = true;
+  if (signalMesh.instanceColor) signalMesh.instanceColor.needsUpdate = true;
+  parent.add(signalMesh);
+  const green = new THREE.Color(0x46ff9c);
+  const amber = new THREE.Color(0xffc13d);
+  const red = new THREE.Color(0xff365d);
+  let lastUpdate = -1;
+  return (time) => {
+    if (Math.abs(time - lastUpdate) < 0.16) return;
+    lastUpdate = time;
+    signalSpecs.forEach((signal, index) => {
+      const phase = (time + Math.abs(signal.intersection * 0.013)) % 18;
+      let color = red;
+      if (phase >= 7.5 && phase < 9.5) color = amber;
+      else if (phase < 7.5 && signal.axis === 'z') color = green;
+      else if (phase >= 9.5 && phase < 16.5 && signal.axis === 'x') color = green;
+      signalMesh.setColorAt(index, color);
+    });
+    if (signalMesh.instanceColor) signalMesh.instanceColor.needsUpdate = true;
+  };
 }
 
 function createNeonFacadeDetails(parent, candidates) {
@@ -2957,7 +3002,32 @@ function createWalkRoutes(roads) {
       class: road.c,
     });
   }
-  return routes;
+  const crossings = [];
+  const crossingRoads = usable
+    .map((road) => ({ road, length: polylineLength(road.p) }))
+    .filter(({ length }) => length > 70)
+    .slice(0, 18);
+  for (const { road, length } of crossingRoads) {
+    const sample = samplePolyline(road.p, length * 0.52);
+    const half = road.w * 0.5 + 4.8;
+    const nx = Math.cos(sample.yaw);
+    const nz = -Math.sin(sample.yaw);
+    const points = [
+      [sample.x + nx * half, sample.z + nz * half],
+      [sample.x - nx * half, sample.z - nz * half],
+    ];
+    crossings.push({
+      points,
+      pingpong: true,
+      roadName: road.n,
+      length: half * 2,
+      class: road.c,
+      crossing: true,
+      signalAxis: Math.abs(Math.sin(sample.yaw)) > Math.abs(Math.cos(sample.yaw)) ? 'z' : 'x',
+      intersection: Math.abs(Math.sin(sample.yaw)) > Math.abs(Math.cos(sample.yaw)) ? sample.x : sample.z,
+    });
+  }
+  return [...crossings, ...routes];
 }
 
 function createParkingSpots(roads, mapBlocks) {
@@ -3130,7 +3200,7 @@ export async function createRealCity(scene, renderer, options = {}) {
   createTransitShelters(root, data.roads, propColliders);
   createStreetTrees(root, data.roads, propColliders);
   createStreetSigns(root, data.roads, propColliders);
-  createTrafficLights(root, data.roads, propColliders);
+  const updateTrafficSignals = createTrafficLights(root, data.roads, propColliders);
   createStreetSurfaceDetails(root, data.roads);
   createPostcardPromenade(root, data, propColliders);
   const wetReflections = createNeonRoadReflections(root, data.roads);
@@ -3165,7 +3235,34 @@ export async function createRealCity(scene, renderer, options = {}) {
   // Image-based fill and a single sky/ground hemisphere reproduce the old
   // ambient + fill-light look with one fewer per-pixel light loop. That is
   // both cheaper on the GPU and more physically coherent on glossy cars.
-  scene.add(new THREE.HemisphereLight(0x9dbcea, 0x493942, 1.62));
+  const hemisphereLight = new THREE.HemisphereLight(0x9dbcea, 0x493942, 1.62);
+  scene.add(hemisphereLight);
+  const dynamicSunDirection = SUN_DIRECTION.clone();
+
+  function setEnvironment(state) {
+    if (!state) return;
+    const skyUniforms = sky.material.uniforms;
+    if (state.skyTop) skyUniforms.topColor.value.copy(state.skyTop);
+    if (state.skyMid) skyUniforms.midColor.value.copy(state.skyMid);
+    if (state.horizon) skyUniforms.horizonColor.value.copy(state.horizon);
+    if (state.sun) skyUniforms.sunColor.value.copy(state.sun);
+    if (state.cloud) skyUniforms.cloudColor.value.copy(state.cloud);
+    if (state.sunDirection) {
+      dynamicSunDirection.copy(state.sunDirection).normalize();
+      skyUniforms.sunDirection.value.copy(dynamicSunDirection);
+      ocean.material.uniforms.sunDirection.value.copy(dynamicSunDirection);
+    }
+    if (Number.isFinite(state.sunIntensity)) sunLight.intensity = state.sunIntensity;
+    if (state.sun) sunLight.color.copy(state.sun);
+    if (state.hemiSky) hemisphereLight.color.copy(state.hemiSky);
+    if (state.hemiGround) hemisphereLight.groundColor.copy(state.hemiGround);
+    if (Number.isFinite(state.hemiIntensity)) hemisphereLight.intensity = state.hemiIntensity;
+    if (state.fog) scene.fog?.color.copy(state.fog);
+    if (Number.isFinite(state.fogDensity) && scene.fog) scene.fog.density = state.fogDensity;
+    if (state.horizon) ocean.material.uniforms.skyTint.value.copy(state.horizon);
+    if (state.sun) ocean.material.uniforms.glint.value.copy(state.sun);
+    sunLight.shadow.intensity = 0.55 * (1 - clamp((state.rainBlend ?? 0) * 0.65, 0, 0.65));
+  }
 
   const mapRoadSegments = [];
   for (const road of data.roads) {
@@ -3239,15 +3336,17 @@ export async function createRealCity(scene, renderer, options = {}) {
     spawnCar,
     landmarkTarget: landmark,
     waterEdgeX: OCEAN_EDGE,
-    sunDirection: SUN_DIRECTION,
+    sunDirection: dynamicSunDirection,
     bounds,
     osm: data.meta,
     getGroundHeight,
     nearestStreet,
     districtAt,
+    setEnvironment,
     update(time, focus) {
       ocean.material.uniforms.time.value = time;
       sky.material.uniforms.time.value = time;
+      updateTrafficSignals(time);
       if (wetReflections?.userData.wetTime) wetReflections.userData.wetTime.value = time;
       updatePalmWind(time);
       if (seagulls) updateSeagulls(seagulls, time);

@@ -72,6 +72,9 @@ try {
       touch: game.touchMode,
       vehicles: game.vehicles.length,
       pedestrians: game.pedestrians.length,
+      crossings: game.city.pedestrianRoutes.filter((route) => route.crossing).length,
+      trafficSignals: game.scene.getObjectByName('DynamicTrafficSignals')?.count ?? 0,
+      weather: game.environment.weather,
       limits: Object.fromEntries(['sedan', 'truck', 'motorcycle'].map((type) => {
         const vehicle = game.vehicles.find((candidate) => candidate.userData.vehicle.type === type);
         return [type, vehicle?.userData.vehicle.collisionLimit ?? null];
@@ -83,6 +86,8 @@ try {
   assert(baseline.bloom, 'Desktop cinematic quality did not enable Bloom.');
   assert(baseline.vehicles >= 90, 'Vehicle baseline is incomplete.');
   assert(baseline.pedestrians >= 130, 'Pedestrian baseline is incomplete.');
+  assert(baseline.crossings >= 10 && baseline.trafficSignals >= 20, 'Dynamic traffic system is incomplete.');
+  assert(baseline.weather === 'clear', 'Default weather changed unexpectedly.');
   assert(baseline.limits.sedan === 15 && baseline.limits.truck === 30 && baseline.limits.motorcycle === 10, 'Vehicle durability limits changed unexpectedly.');
 
   await desktop.page.evaluate(async () => {
@@ -157,6 +162,38 @@ try {
   });
   assert(raceFinish.phase === 'finished' && raceFinish.result === 'FINISH P1', 'Street race did not finish correctly.');
   assert(raceFinish.races === 1 && raceFinish.wins === 1 && raceFinish.rivals === 0, 'Street race career reward or cleanup failed.');
+
+  const environment = await desktop.page.evaluate(() => {
+    const game = window.__VICE_HORIZON__;
+    if (game.paused) game.setPaused(false);
+    game.environment.setTimeOfDay(23.2);
+    game.environment.setWeather('rain');
+    game.setWanted(3);
+    game.policeActive = true;
+    game.refreshPoliceResponse();
+    game.spawnPoliceRoadblock();
+    return {
+      time: game.environment.clockLabel(),
+      weather: game.environment.weatherLabel(),
+      rain: game.environment.rainBlend,
+      police: game.policeCars.filter((car) => car.userData.vehicle.chasing).length,
+      roadblocks: game.roadblockCars.length,
+      wanted: document.getElementById('wanted-copy').textContent,
+    };
+  });
+  assert(environment.time === '23:12' && environment.weather === '降雨', 'Time or weather preset did not apply.');
+  assert(environment.police >= 5 && environment.roadblocks === 2, 'Escalated police response is incomplete.');
+  await desktop.page.waitForTimeout(500);
+  const environmentSettled = await desktop.page.evaluate(() => ({
+    rain: window.__VICE_HORIZON__.environment.rainBlend,
+    rainVisible: window.__VICE_HORIZON__.environment.rain.visible,
+  }));
+  assert(environmentSettled.rain > 0.05 && environmentSettled.rainVisible, 'Rain particles did not activate.');
+  await desktop.page.evaluate(() => {
+    const game = window.__VICE_HORIZON__;
+    game.setWanted(0);
+    game.environment.setWeather('clear');
+  });
   assert(desktop.errors.length === 0, `Desktop console errors: ${desktop.errors.join(' | ')}`);
   await desktop.context.close();
 
@@ -193,7 +230,7 @@ try {
   assert(mobile.errors.length === 0, `Mobile console errors: ${mobile.errors.join(' | ')}`);
   await mobile.context.close();
 
-  console.log(JSON.stringify({ ok: true, baseline, restored, raceStart, raceFinish, mobileState }, null, 2));
+  console.log(JSON.stringify({ ok: true, baseline, restored, raceStart, raceFinish, environment, environmentSettled, mobileState }, null, 2));
 } finally {
   await browser?.close().catch(() => {});
   preview.kill('SIGTERM');

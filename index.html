@@ -99,6 +99,7 @@
         <div class="wanted" id="wanted" aria-label="通缉等级">
           <span class="wanted-label">HEAT</span>
           <div class="stars" id="stars"></div>
+          <small id="wanted-copy">CLEAR</small>
         </div>
 
         <div class="reticle" id="reticle"></div>
@@ -106,6 +107,7 @@
         <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
         <div class="subtitle" id="subtitle"></div>
         <div class="damage-vignette" id="damage-vignette"></div>
+        <div class="damage-direction" id="damage-direction" aria-hidden="true"></div>
         <div class="cinematic-bars" id="cinematic-bars"><i></i><i></i></div>
 
         <div class="touch-ui" id="touch-ui" aria-label="触控操作">
@@ -143,6 +145,7 @@
               <span><b>SPACE</b> 跳跃 / 手刹</span>
               <span><b>V</b> 追尾 / 车内视角</span>
               <span><b>1</b> 拔枪 / 收枪</span>
+              <span><b>2</b> 手枪 / SMG</span>
               <span><b>F / 左键</b> 射击</span>
               <span><b>Q</b> 近战攻击</span>
               <span><b>C</b> 蹲伏 / 起身</span>
@@ -166,6 +169,9 @@
             <button id="resume-button" class="primary-button" type="button"><span>继续探索</span><i>→</i></button>
             <div class="pause-options">
               <button class="ghost-button" id="quality-button" type="button">画质：电影级</button>
+              <button class="ghost-button" id="time-button" type="button">时间：18:42</button>
+              <button class="ghost-button" id="weather-button" type="button">天气：晴朗</button>
+              <button class="ghost-button" id="weapon-button" type="button">武器：手枪</button>
               <button class="ghost-button touch-setting" id="haptic-button" type="button">震动：开启</button>
               <button class="ghost-button" id="race-button" type="button">街头竞速</button>
               <button class="ghost-button" id="save-button" type="button">保存进度</button>
@@ -201,11 +207,13 @@
               <span><b>V</b><em>追尾 / 车内视角</em></span>
               <span><b>SHIFT</b><em>冲刺</em></span>
               <span><b>1</b><em>拔枪 / 收枪</em></span>
+              <span><b>2</b><em>切换手枪 / SMG</em></span>
               <span><b>F / 左键</b><em>射击 / 空手出拳</em></span>
               <span><b>Q</b><em>近战攻击</em></span>
               <span><b>C</b><em>蹲伏 / 起身</em></span>
               <span><b>R</b><em>换弹</em></span>
               <span><b>X</b><em>切换车载电台</em></span>
+              <span><b>T / Y</b><em>切换时间 / 天气</em></span>
               <span><b>P</b><em>姿势 / 镜头工作室</em></span>
               <span><b>ESC</b><em>暂停</em></span>
             </div>
