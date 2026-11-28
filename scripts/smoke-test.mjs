@@ -219,18 +219,37 @@ try {
       touchUi: getComputedStyle(document.querySelector('.touch-ui')).display,
       moveVisible: getComputedStyle(document.getElementById('touch-stick')).display !== 'none',
       actionVisible: getComputedStyle(document.getElementById('touch-action')).display !== 'none',
+      crouchVisible: getComputedStyle(document.getElementById('touch-crouch')).display !== 'none',
       canvas: [game.renderer.domElement.width, game.renderer.domElement.height],
     };
   });
   assert(mobileState.quality === 'cinematic' && mobileState.bloom, 'Mobile did not default to cinematic quality.');
   assert(mobileState.basePixelRatio >= 2, `Mobile supersampling regressed to ${mobileState.basePixelRatio}.`);
   assert(mobileState.touchMode && mobileState.touchUi !== 'none', 'Mobile touch UI did not activate.');
-  assert(mobileState.moveVisible && mobileState.actionVisible, 'Required mobile controls are hidden.');
+  assert(mobileState.moveVisible && mobileState.actionVisible && mobileState.crouchVisible, 'Required mobile controls are hidden.');
   assert(mobileState.canvas[0] >= 1800, `Mobile canvas is unexpectedly small: ${mobileState.canvas.join('x')}`);
+  await mobile.page.tap('#touch-crouch');
+  await mobile.page.waitForTimeout(80);
+  const coverState = await mobile.page.evaluate(() => {
+    const game = window.__VICE_HORIZON__;
+    const boxes = game.city.colliders.filter((candidate) => candidate.maxX - candidate.minX > 3 && candidate.maxZ - candidate.minZ > 3);
+    for (const box of boxes.slice(0, 20)) {
+      const z = (box.minZ + box.maxZ) / 2;
+      game.player.position.set(box.minX - 0.72, game.city.getGroundHeight(box.minX - 0.72, z), z);
+      game.updateCoverState();
+      if (game.inCover) break;
+    }
+    return {
+      crouching: game.crouching,
+      inCover: game.inCover,
+      indicator: !document.getElementById('cover-state').hidden,
+    };
+  });
+  assert(coverState.crouching && coverState.inCover && coverState.indicator, 'Mobile crouch or cover state failed.');
   assert(mobile.errors.length === 0, `Mobile console errors: ${mobile.errors.join(' | ')}`);
   await mobile.context.close();
 
-  console.log(JSON.stringify({ ok: true, baseline, restored, raceStart, raceFinish, environment, environmentSettled, mobileState }, null, 2));
+  console.log(JSON.stringify({ ok: true, baseline, restored, raceStart, raceFinish, environment, environmentSettled, mobileState, coverState }, null, 2));
 } finally {
   await browser?.close().catch(() => {});
   preview.kill('SIGTERM');

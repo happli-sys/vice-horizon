@@ -231,6 +231,7 @@ export class Game {
     this.footSpeed = 0;
     this.vehicleSpeed = 0;
     this.crouching = false;
+    this.inCover = false;
     this.meleeCooldown = 0;
     this.meleeAlternate = false;
     this.effects = null;
@@ -1981,8 +1982,36 @@ export class Game {
   toggleCrouch() {
     if (!this.started || this.paused || this.mode !== 'foot' || this.carjackState) return;
     this.crouching = !this.crouching;
+    this.updateCoverState();
+    this.updateTouchHud();
     this.audio.tone(this.crouching ? 190 : 260, 0.055, 'triangle', 0.018);
     this.toast(this.crouching ? '<b>潜行</b> · 蹲伏移动' : '<b>起身</b> · 恢复正常移动');
+  }
+
+  setCoverState(active) {
+    const next = Boolean(active);
+    if (this.inCover === next) return;
+    this.inCover = next;
+    if (this.ui['cover-state']) this.ui['cover-state'].hidden = !next;
+    if (next) this.haptic(7);
+  }
+
+  updateCoverState() {
+    if (!this.crouching || this.mode !== 'foot' || this.carjackState) {
+      this.setCoverState(false);
+      return;
+    }
+    let covered = false;
+    for (const collider of this.queryColliders(this.walkingColliderIndex, this.player.position.x, this.player.position.z, 1.3)) {
+      const hit = collider.polygon
+        ? circleVsPolygon(this.player.position, 0.92, collider.polygon)
+        : circleVsAABB(this.player.position, 0.92, collider);
+      if (hit) {
+        covered = true;
+        break;
+      }
+    }
+    this.setCoverState(covered);
   }
 
   melee() {
@@ -2367,7 +2396,7 @@ export class Game {
       'prompt-copy', 'toast-stack', 'subtitle', 'start-screen', 'start-button', 'pause-screen',
       'resume-button', 'quality-button', 'reset-button', 'help-button', 'sound-button', 'debug-stats',
       'damage-vignette', 'damage-direction', 'minimap', 'touch-action', 'touch-fire', 'touch-brake', 'touch-stick', 'touch-knob',
-      'touch-weapon', 'orientation-hint', 'cinematic-bars', 'runtime-diag', 'haptic-button',
+      'touch-weapon', 'touch-crouch', 'cover-state', 'orientation-hint', 'cinematic-bars', 'runtime-diag', 'haptic-button',
       'career-level', 'start-save-meta', 'new-game-button', 'save-button', 'career-rank', 'career-xp',
       'career-xp-fill', 'career-ledger', 'service-medical', 'service-armor', 'service-ammo', 'service-repair',
       'upgrade-engine', 'upgrade-tires', 'upgrade-brakes', 'race-hud', 'race-status', 'race-time', 'race-checkpoint',
@@ -2591,7 +2620,8 @@ export class Game {
     const jumpBrake = this.ui['touch-brake'];
     const fire = this.ui['touch-fire'];
     const weapon = this.ui['touch-weapon'];
-    if (!action || !jumpBrake || !fire || !weapon) return;
+    const crouch = this.ui['touch-crouch'];
+    if (!action || !jumpBrake || !fire || !weapon || !crouch) return;
     const onFoot = this.mode === 'foot';
     const busy = Boolean(this.carjackState);
     action.textContent = busy
@@ -2606,6 +2636,9 @@ export class Game {
     weapon.textContent = this.weaponId === 'smg' ? 'SMG' : 'GUN';
     weapon.classList.toggle('armed', this.weapon.equipped);
     weapon.setAttribute('aria-pressed', String(this.weapon.equipped));
+    crouch.hidden = !(this.touchMode && onFoot && !busy);
+    crouch.textContent = this.crouching ? 'STAND' : 'CROUCH';
+    crouch.classList.toggle('active', this.crouching);
   }
 
   updateOrientationHint() {
@@ -2700,7 +2733,7 @@ export class Game {
     this.stopTouchFire?.();
     this.ui['touch-stick']?.classList.remove('active');
     if (this.ui['touch-knob']) this.ui['touch-knob'].style.transform = 'translate(-50%,-50%)';
-    for (const id of ['touch-action', 'touch-fire', 'touch-brake', 'touch-weapon']) {
+    for (const id of ['touch-action', 'touch-fire', 'touch-brake', 'touch-weapon', 'touch-crouch']) {
       this.ui[id]?.classList.remove('is-pressed');
     }
   }
@@ -2796,6 +2829,19 @@ export class Game {
     });
     weapon.addEventListener('pointerup', () => weapon.classList.remove('is-pressed'));
     weapon.addEventListener('pointercancel', () => weapon.classList.remove('is-pressed'));
+
+    const crouch = this.ui['touch-crouch'];
+    crouch.addEventListener('pointerdown', (event) => {
+      event.preventDefault();
+      if (!this.started || this.paused || this.studioMode || this.mode !== 'foot' || this.carjackState) return;
+      this.dismissOrientationHint();
+      crouch.classList.add('is-pressed');
+      this.toggleCrouch();
+      this.haptic(7);
+      this.updateTouchHud();
+    });
+    crouch.addEventListener('pointerup', () => crouch.classList.remove('is-pressed'));
+    crouch.addEventListener('pointercancel', () => crouch.classList.remove('is-pressed'));
 
     const brake = this.ui['touch-brake'];
     let secondaryPointer = null;
@@ -4051,6 +4097,7 @@ export class Game {
       }
     }
     if (blocked) this.footSpeed *= 0.22;
+    this.updateCoverState();
     this.player.position.x = clamp(this.player.position.x, this.worldBounds.minX, this.waterEdgeX - 0.4);
     this.player.position.z = clamp(this.player.position.z, this.worldBounds.minZ, this.worldBounds.maxZ);
 
@@ -4116,6 +4163,7 @@ export class Game {
     }
     const data = car.userData.vehicle;
     const config = data.config;
+    this.setCoverState(false);
     if (this.race?.phase === 'countdown') {
       this.vehicleSpeed = 0;
       data.speed = 0;
@@ -5126,7 +5174,8 @@ export class Game {
     this.policeTracer.visible = true;
     this.policeTracerTimer = 0.075;
     this.audio.tone(68 + this.heat * 3, 0.055, 'square', 0.012);
-    const chance = clamp(0.42 + this.heat * 0.085 - distance * 0.005, 0.28, 0.86);
+    const coverMultiplier = this.mode === 'foot' && this.inCover ? 0.42 : 1;
+    const chance = clamp(0.42 + this.heat * 0.085 - distance * 0.005, 0.28, 0.86) * coverMultiplier;
     if (this.rng() > chance) {
       this.effects?.emitImpact(end, direction.clone().negate(), 0xff8b72, 3);
       return;
@@ -5535,6 +5584,7 @@ export class Game {
     this.footSpeed = 0;
     this.vehicleSpeed = 0;
     this.crouching = false;
+    this.setCoverState(false);
     this.meleeCooldown = 0;
     this.meleeAlternate = false;
     this.carjackState = null;
