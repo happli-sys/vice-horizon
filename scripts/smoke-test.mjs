@@ -416,6 +416,103 @@ try {
     game.setWanted(0);
     game.environment.setWeather('clear');
   });
+
+  const vehicleCollision = await desktop.page.evaluate(() => {
+    const game = window.__VICE_HORIZON__;
+    const car = game.playerCar ?? game.spawnCar;
+    game.playerCar = car;
+    game.mode = 'vehicle';
+    game.player.visible = false;
+    car.userData.vehicle.occupied = true;
+    car.userData.vehicle.isPlayer = true;
+    const config = car.userData.vehicle.config;
+    let testPose = null;
+
+    const pointInPolygon = (x, z, polygon) => {
+      let inside = false;
+      for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i, i += 1) {
+        const [xi, zi] = polygon[i];
+        const [xj, zj] = polygon[j];
+        if (((zi > z) !== (zj > z)) && (x < (xj - xi) * (z - zi) / ((zj - zi) || 1e-9) + xi)) inside = !inside;
+      }
+      return inside;
+    };
+
+    for (const collider of game.city.colliders) {
+      const polygon = collider.polygon;
+      if (!polygon || collider.maxX - collider.minX < 8 || collider.maxZ - collider.minZ < 8) continue;
+      for (let i = 0; i < polygon.length; i += 1) {
+        const a = polygon[i];
+        const b = polygon[(i + 1) % polygon.length];
+        const dx = b[0] - a[0];
+        const dz = b[1] - a[1];
+        const length = Math.hypot(dx, dz);
+        if (length < 7) continue;
+        let normalX = dz / length;
+        let normalZ = -dx / length;
+        const midX = (a[0] + b[0]) * 0.5;
+        const midZ = (a[1] + b[1]) * 0.5;
+        if (pointInPolygon(midX + normalX * 3, midZ + normalZ * 3, polygon)) {
+          normalX = -normalX;
+          normalZ = -normalZ;
+        }
+        const x = midX + normalX * (config.length * 0.5 + 1.25);
+        const z = midZ + normalZ * (config.length * 0.5 + 1.25);
+        const yaw = Math.atan2(-normalX, -normalZ);
+        if (!game.vehicleWorldOverlaps(car, x, z, yaw)) {
+          testPose = { x, z, yaw };
+          break;
+        }
+      }
+      if (testPose) break;
+    }
+
+    const approachPose = testPose ?? {
+      x: game.city.spawnCar.x,
+      z: game.city.spawnCar.z,
+      yaw: game.city.spawnYaw,
+    };
+    car.userData.lastWorldSafePose = approachPose;
+    car.position.set(approachPose.x, game.city.getGroundHeight(approachPose.x, approachPose.z), approachPose.z);
+    car.rotation.y = approachPose.yaw;
+    let wallEmbedded = false;
+    for (let frame = 0; frame < 10; frame += 1) {
+      game.vehicleSpeed = 34;
+      game.updateDriving(1 / 60);
+      game.updateCamera(1 / 60);
+      wallEmbedded ||= game.vehicleWorldOverlaps(car);
+    }
+
+    const building = game.city.colliders.find((collider) => collider.polygon
+      && collider.maxX - collider.minX > 12
+      && collider.maxZ - collider.minZ > 12);
+    const centerX = building.polygon.reduce((sum, point) => sum + point[0], 0) / building.polygon.length;
+    const centerZ = building.polygon.reduce((sum, point) => sum + point[1], 0) / building.polygon.length;
+    car.position.set(centerX, game.city.getGroundHeight(centerX, centerZ), centerZ);
+    car.rotation.y = 0;
+    game.vehicleSpeed = 0;
+    const embeddedBeforeRecovery = game.vehicleWorldOverlaps(car);
+    game.updateDriving(1 / 60);
+    game.updateCamera(1 / 60);
+    const embeddedAfterRecovery = game.vehicleWorldOverlaps(car);
+    const cameraInBuilding = game.city.colliders.some((collider) => {
+      if (game.camera.position.y >= (collider.height ?? 0)) return false;
+      if (collider.polygon) return pointInPolygon(game.camera.position.x, game.camera.position.z, collider.polygon);
+      return game.camera.position.x > collider.minX && game.camera.position.x < collider.maxX
+        && game.camera.position.z > collider.minZ && game.camera.position.z < collider.maxZ;
+    });
+    return {
+      hasClearWallApproach: Boolean(testPose),
+      wallEmbedded,
+      embeddedBeforeRecovery,
+      embeddedAfterRecovery,
+      cameraInBuilding,
+      recoveries: car.userData.worldCollisionRecoveries ?? 0,
+    };
+  });
+  assert(vehicleCollision.hasClearWallApproach && !vehicleCollision.wallEmbedded, 'High-speed vehicle collision left the car inside a building.');
+  assert(vehicleCollision.embeddedBeforeRecovery && !vehicleCollision.embeddedAfterRecovery, 'Embedded vehicle recovery failed.');
+  assert(vehicleCollision.recoveries >= 1 && !vehicleCollision.cameraInBuilding, 'Collision recovery left the chase camera inside geometry.');
   assert(desktop.errors.length === 0, `Desktop console errors: ${desktop.errors.join(' | ')}`);
   await desktop.context.close();
 
@@ -510,7 +607,7 @@ try {
   assert(offline.errors.length === 0, `Offline console errors: ${offline.errors.join(' | ')}`);
   await offline.context.close();
 
-  console.log(JSON.stringify({ ok: true, baseline, poseState, wardrobeState, wardrobeClosed, restored, raceStart, raceFinish, environment, environmentSettled, mobileState, coverState, offlineReady }, null, 2));
+  console.log(JSON.stringify({ ok: true, baseline, poseState, wardrobeState, wardrobeClosed, restored, raceStart, raceFinish, environment, environmentSettled, vehicleCollision, mobileState, coverState, offlineReady }, null, 2));
 } finally {
   await browser?.close().catch(() => {});
   preview.kill('SIGTERM');

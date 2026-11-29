@@ -48,6 +48,7 @@ import {
   circleVsAABB,
   circleVsPolygon,
   circleVsOBB,
+  convexHull2D,
   obbVsAABB,
   obbVsPolygon,
   obbVsOBB,
@@ -1483,6 +1484,12 @@ export class Game {
     this.createContracts();
     this.walkingColliders = [...this.city.colliders, ...this.city.propColliders];
     this.drivingColliders = [...this.city.colliders, ...this.city.vehicleColliders, ...this.city.propColliders];
+    // SAT against a concave OSM footprint can miss wall contacts. The convex
+    // hull remains tight for normal buildings and guarantees that a drivable
+    // vehicle can never resolve itself into a courtyard/indentation.
+    for (const collider of this.city.colliders) {
+      if (collider.polygon?.length >= 3) collider.drivingPolygon = convexHull2D(collider.polygon);
+    }
     this.walkingColliderIndex = this.buildColliderIndex(this.walkingColliders);
     this.drivingColliderIndex = this.buildColliderIndex(this.drivingColliders);
     this.cameraColliderIndex = this.buildBoxIndex(this.city.collisionBoxes, 96);
@@ -1609,6 +1616,118 @@ export class Game {
       }
     }
     return result;
+  }
+
+  vehicleWorldHits(car, x = car.position.x, z = car.position.z, yaw = car.rotation.y) {
+    if (!car || !this.drivingColliderIndex) return [];
+    const config = car.userData.vehicle.config;
+    const halfWidth = config.width * 0.5;
+    const halfLength = config.length * 0.5;
+    const queryRadius = Math.hypot(halfWidth, halfLength) + 0.8;
+    const hits = [];
+    for (const collider of this.queryColliders(this.drivingColliderIndex, x, z, queryRadius)) {
+      const polygon = collider.drivingPolygon ?? collider.polygon;
+      const hit = polygon
+        ? obbVsPolygon(x, z, halfWidth, halfLength, yaw, polygon)
+        : obbVsAABB(x, z, halfWidth, halfLength, yaw, collider);
+      if (hit) hits.push({ collider, hit });
+    }
+    return hits;
+  }
+
+  vehicleWorldOverlaps(car, x = car.position.x, z = car.position.z, yaw = car.rotation.y) {
+    return this.vehicleWorldHits(car, x, z, yaw).length > 0;
+  }
+
+  resolveVehicleWorldOverlap(car, halfWidth, halfLength, maxIterations = 6) {
+    let hit = false;
+    let maxDepth = 0;
+    let normalX = 0;
+    let normalZ = 0;
+    const queryRadius = Math.hypot(halfWidth, halfLength) + 0.8;
+    for (let iteration = 0; iteration < maxIterations; iteration += 1) {
+      let corrected = false;
+      for (const collider of this.queryColliders(
+        this.drivingColliderIndex,
+        car.position.x,
+        car.position.z,
+        queryRadius,
+      )) {
+        const polygon = collider.drivingPolygon ?? collider.polygon;
+        const contact = polygon
+          ? obbVsPolygon(car.position.x, car.position.z, halfWidth, halfLength, car.rotation.y, polygon)
+          : obbVsAABB(car.position.x, car.position.z, halfWidth, halfLength, car.rotation.y, collider);
+        if (!contact) continue;
+        corrected = true;
+        hit = true;
+        if (contact.depth >= maxDepth) {
+          maxDepth = contact.depth;
+          normalX = contact.normalX;
+          normalZ = contact.normalZ;
+        }
+        const push = contact.depth + 0.025;
+        car.position.x -= contact.normalX * push;
+        car.position.z -= contact.normalZ * push;
+      }
+      if (!corrected) return { clear: true, hit, maxDepth, normalX, normalZ };
+    }
+    return { clear: false, hit, maxDepth, normalX, normalZ };
+  }
+
+  rememberVehicleSafePose(car) {
+    if (!car || this.vehicleWorldOverlaps(car)) return false;
+    car.userData.lastWorldSafePose = {
+      x: car.position.x,
+      z: car.position.z,
+      yaw: car.rotation.y,
+    };
+    return true;
+  }
+
+  recoverVehicleFromWorld(car, halfWidth, halfLength, fallbackPose = null) {
+    if (!car) return false;
+    const candidates = [];
+    if (car.userData.lastWorldSafePose) candidates.push(car.userData.lastWorldSafePose);
+    if (fallbackPose) candidates.push(fallbackPose);
+    const road = this.snapRoadPoint(car.position.x, car.position.z);
+    if (road) candidates.push({ x: road.x, z: road.z, yaw: car.rotation.y });
+    if (this.city.spawnCar) {
+      candidates.push({ x: this.city.spawnCar.x, z: this.city.spawnCar.z, yaw: this.city.spawnCar.yaw ?? this.city.spawnYaw });
+    }
+
+    let recovered = null;
+    for (const candidate of candidates) {
+      if (!Number.isFinite(candidate.x) || !Number.isFinite(candidate.z) || !Number.isFinite(candidate.yaw)) continue;
+      if (this.vehicleWorldOverlaps(car, candidate.x, candidate.z, candidate.yaw)) continue;
+      recovered = candidate;
+      break;
+    }
+    if (!recovered) return false;
+
+    car.position.x = recovered.x;
+    car.position.z = recovered.z;
+    car.rotation.y = recovered.yaw;
+    car.position.y = this.city.getGroundHeight(car.position.x, car.position.z);
+    car.userData.vehicle.speed = 0;
+    this.vehicleSpeed = 0;
+    car.userData.worldCollisionRecoveries = (car.userData.worldCollisionRecoveries ?? 0) + 1;
+    this.worldCollisionRecoveries = (this.worldCollisionRecoveries ?? 0) + 1;
+    this.cameraShake = 0;
+    this.cameraYaw = car.rotation.y;
+    this.cameraTilt = 0.12;
+    const target = new THREE.Vector3(car.position.x, car.position.y + 1.35, car.position.z);
+    const distance = Math.max(6.4, this.cameraDistance + 1.1);
+    const horizontal = distance * Math.cos(this.cameraTilt);
+    const desired = new THREE.Vector3(
+      target.x - Math.sin(this.cameraYaw) * horizontal,
+      target.y + Math.sin(this.cameraTilt) * distance + 0.55,
+      target.z - Math.cos(this.cameraYaw) * horizontal,
+    );
+    this.clipCameraToWorld(target, desired);
+    desired.y = Math.max(desired.y, 0.72);
+    this.camera.position.copy(desired);
+    this.cameraTarget.copy(target);
+    return true;
   }
 
   buildBoxIndex(boxes, cellSize = 96) {
@@ -4277,6 +4396,9 @@ export class Game {
     setVehicleDoorOpen(car, 'right', 0);
     this.playerCar = car;
     this.effects?.setPlayerVehicle(car);
+    if (!this.rememberVehicleSafePose(car)) {
+      this.recoverVehicleFromWorld(car, data.config.width * 0.5, data.config.length * 0.5);
+    }
     const motorcycle = data.type === 'motorcycle';
     this.player.visible = motorcycle;
     this.mode = 'vehicle';
@@ -5247,20 +5369,47 @@ export class Game {
     data.speed = this.vehicleSpeed;
     data.steering = steering;
 
+    const previousYaw = car.rotation.y;
     if (Math.abs(this.vehicleSpeed) > 0.4) {
       const turnRate = handling * 0.52 * clamp(Math.abs(this.vehicleSpeed) / 5, 0.16, 1.25);
       car.rotation.y -= steering * turnRate * dt * Math.sign(this.vehicleSpeed) * (handbrake ? 1.42 : 1);
+    }
+    // A steering-only rotation must be rejected independently from translation.
+    // Otherwise a car resting against a facade can rotate its corners through
+    // the wall and the old code would keep the new yaw after reverting x/z.
+    if (this.vehicleWorldOverlaps(car)) {
+      car.rotation.y = previousYaw;
+      this.vehicleSpeed = damp(this.vehicleSpeed, 0, 9, dt);
+      data.speed = this.vehicleSpeed;
     }
 
     const forward = horizontalDirection(car.rotation.y, this.temp.forward);
     const previousX = car.position.x;
     const previousZ = car.position.z;
-    car.position.addScaledVector(forward, this.vehicleSpeed * dt);
-
     let worldBlocked = false;
     let vehicleContact = false;
     const halfWidth = config.width * 0.5;
     const halfLength = config.length * 0.5;
+    const travel = this.vehicleSpeed * dt;
+    const substeps = Math.min(12, Math.max(1, Math.ceil(Math.abs(travel) / 0.35)));
+    const stepTravel = travel / substeps;
+    for (let step = 0; step < substeps; step += 1) {
+      car.position.addScaledVector(forward, stepTravel);
+      const resolution = this.resolveVehicleWorldOverlap(car, halfWidth, halfLength);
+      if (!resolution.hit) continue;
+      worldBlocked = true;
+      if (!resolution.clear || this.vehicleWorldOverlaps(car)) {
+        this.recoverVehicleFromWorld(car, halfWidth, halfLength, {
+          x: previousX,
+          z: previousZ,
+          yaw: previousYaw,
+        });
+      }
+      // Static contact consumes the remaining translation for this frame. The
+      // multi-iteration resolver has already pushed the body clear so the next
+      // frame starts from a valid pose instead of wedged inside a facade.
+      break;
+    }
 
     for (const npc of this.pedestrians) {
       if (!npc.visible || npc.userData.dead || npc.userData.removed) continue;
@@ -5344,31 +5493,19 @@ export class Game {
       vehicleContact = true;
     }
 
-    for (const collider of this.queryColliders(this.drivingColliderIndex, car.position.x, car.position.z, halfLength + 2.2)) {
-      const hit = collider.polygon
-        ? obbVsPolygon(car.position.x, car.position.z, halfWidth, halfLength, car.rotation.y, collider.polygon)
-        : obbVsAABB(car.position.x, car.position.z, halfWidth, halfLength, car.rotation.y, collider);
-      if (!hit) continue;
-      // A fast frame can step the vehicle over a thin facade before overlap is
-      // tested. If the previous center was clear, revert that whole step rather
-      // than resolving from inside the building (which could pop the car through).
-      const previousHit = collider.polygon
-        ? obbVsPolygon(previousX, previousZ, halfWidth, halfLength, car.rotation.y, collider.polygon)
-        : obbVsAABB(previousX, previousZ, halfWidth, halfLength, car.rotation.y, collider);
-      if (!previousHit) {
-        car.position.x = previousX;
-        car.position.z = previousZ;
-        worldBlocked = true;
-        continue;
+    // Traffic separation can push the player sideways after the movement sweep.
+    // Validate the final pose again and recover to the last known clear position
+    // if an unusually tight corner still defeats the iterative resolver.
+    const postVehicleResolution = this.resolveVehicleWorldOverlap(car, halfWidth, halfLength);
+    if (postVehicleResolution.hit) {
+      worldBlocked = true;
+      if (!postVehicleResolution.clear || this.vehicleWorldOverlaps(car)) {
+        this.recoverVehicleFromWorld(car, halfWidth, halfLength, {
+          x: previousX,
+          z: previousZ,
+          yaw: previousYaw,
+        });
       }
-      car.position.x -= hit.normalX * (hit.depth + 0.018);
-      car.position.z -= hit.normalZ * (hit.depth + 0.018);
-      // The contact normal points from the wall toward the car. Only cancel
-      // velocity when we are still pushing into the surface; reversing or
-      // steering away must be allowed to separate instead of resetting to zero
-      // every frame and feeling like an invisible parking brake.
-      const intoSurface = this.vehicleSpeed * (forward.x * hit.normalX + forward.z * hit.normalZ);
-      if (intoSurface < -0.01) worldBlocked = true;
     }
 
     if (worldBlocked) {
@@ -5408,6 +5545,7 @@ export class Game {
       this.vehicleSpeed *= -0.2;
     }
     car.position.y = damp(car.position.y, this.city.getGroundHeight(car.position.x, car.position.z), 12, dt);
+    if (!worldBlocked && !this.vehicleWorldOverlaps(car)) this.rememberVehicleSafePose(car);
     updateVehicleVisual(car, this.vehicleSpeed, steering, dt, throttle < 0 || handbrake);
     this.effects?.updateDrivingEffects(car, {
       speed: this.vehicleSpeed,

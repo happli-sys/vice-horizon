@@ -18,6 +18,34 @@ export const dampAngle = (a, b, lambda, dt) => a + shortestAngle(a, b) * (1 - Ma
 export const randRange = (rng, min, max) => min + rng() * (max - min);
 export const choose = (rng, values) => values[Math.floor(rng() * values.length) % values.length];
 
+
+/**
+ * Returns the counter-clockwise convex hull of a 2D footprint. Building
+ * collision uses the hull because OBB-vs-polygon SAT requires a convex target;
+ * feeding an L-shaped footprint directly can miss shallow wall contacts.
+ */
+export function convexHull2D(points) {
+  if (!Array.isArray(points) || points.length < 3) return [];
+  const unique = [...new Map(points.map(([x, z]) => [`${x.toFixed(4)}:${z.toFixed(4)}`, [x, z]])).values()]
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  if (unique.length < 3) return unique;
+  const cross = (origin, a, b) => (a[0] - origin[0]) * (b[1] - origin[1]) - (a[1] - origin[1]) * (b[0] - origin[0]);
+  const lower = [];
+  for (const point of unique) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], point) <= 0) lower.pop();
+    lower.push(point);
+  }
+  const upper = [];
+  for (let i = unique.length - 1; i >= 0; i -= 1) {
+    const point = unique[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], point) <= 0) upper.pop();
+    upper.push(point);
+  }
+  lower.pop();
+  upper.pop();
+  return [...lower, ...upper];
+}
+
 export function mulberry32(seed) {
   return function random() {
     let t = (seed += 0x6d2b79f5);
