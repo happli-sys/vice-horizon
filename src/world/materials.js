@@ -181,10 +181,10 @@ export const MAT = {
     roughness: 0.9,
   })),
   roadPaint: () => material('roadPaint', () => new THREE.MeshStandardMaterial({
-    color: 0xf2e6c5,
-    roughness: 0.64,
-    emissive: 0x352d20,
-    emissiveIntensity: 0.08,
+    color: 0xd0c5ac,
+    roughness: 0.84,
+    emissive: 0x241f16,
+    emissiveIntensity: 0.01,
   })),
   chrome: () => material('chrome', () => new THREE.MeshStandardMaterial({
     color: 0xe9eef2,

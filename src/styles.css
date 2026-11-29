@@ -737,9 +737,14 @@ button:focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; }
 
 .pause-screen {
   display: grid;
-  place-items: center;
+  place-items: start center;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 24px 0 40px;
   background: rgba(5, 4, 9, 0.63);
   backdrop-filter: blur(14px);
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
 }
 .pause-screen[hidden] { display: none; }
 .pause-panel {
@@ -759,7 +764,9 @@ button:focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; }
 .touch-setting { display: none; }
 .touch-active .touch-setting { display: inline-flex; align-items: center; justify-content: center; }
 .start-new-game { display: block; margin: 11px 0 0; height: 31px; }
-.start-new-game.confirming { border-color: rgba(255,77,104,.62); background: rgba(255,77,104,.12); color: #ffb5c3; }
+.start-new-game.confirming,
+.ghost-button.confirming { border-color: rgba(255,77,104,.62); background: rgba(255,77,104,.12); color: #ffb5c3; }
+
 .start-save-meta { margin-top: 10px; color: rgba(255,245,232,.58); font: 700 9px/1.5 var(--font-mono); letter-spacing: .06em; }
 .start-save-meta[hidden] { display: none; }
 .ghost-button {
@@ -1477,7 +1484,7 @@ button:focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; }
   .start-controls-desktop { display: none; }
   .touch-active .start-controls-mobile { display: flex !important; }
   .start-footer { left: 28px; right: 28px; }
-  .reticle { display: none; }
+  .reticle:not(.armed) { display: none; }
 .cover-state {
   position: absolute;
   z-index: 24;
@@ -1603,12 +1610,17 @@ button:focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; }
 }
 .touch-crouch.active { color: var(--mint); border-color: rgba(98,232,207,.55); background: rgba(12,52,48,.58); }
 .touch-crouch[hidden] { display: none !important; }
+.touch-active .icon-button { min-height: 44px; }
+.touch-active .map-toggle { width: 44px; height: 44px; bottom: -6px; }
+.touch-active .touch-crouch { height: 44px; min-height: 44px; }
+.touch-active .reticle:not(.armed) { opacity: .28; }
 #touch-action { grid-column: 2; grid-row: 2; width: 68px; height: 68px; font-size: 11px; border-color: rgba(255,200,90,.48); background: rgba(50,31,19,.6); }
 #touch-action.busy { color: var(--amber); border-color: rgba(255,200,90,.65); animation: prompt-pulse 700ms ease-in-out infinite alternate; }
 #touch-fire { grid-column: 1; grid-row: 2; }
 #touch-brake { grid-column: 1; grid-row: 1; width: 54px; height: 54px; font-size: 8px; }
-#touch-weapon { grid-column: 2; grid-row: 1; width: 48px; height: 48px; font-size: 8px; }
+#touch-weapon { grid-column: 2; grid-row: 1; width: 52px; height: 52px; font-size: 8px; }
 #touch-weapon.armed { color: var(--amber); border-color: rgba(255,200,90,.62); background: rgba(70,48,18,.64); }
+.touch-active .weapon-hud { display: none !important; }
 .touch-buttons .touch-fire { display: none; border-color: rgba(255, 104, 128, .55); background: rgba(85, 16, 31, .62); }
 .touch-buttons .touch-fire.visible { display: block; }
 

@@ -442,6 +442,11 @@ export class Game {
     };
     this.mapMode = false;
     this.mapFilter = 'all';
+    this.mapOpenedFromPause = false;
+    this.wardrobeOpenedFromPause = false;
+    this.resetConfirmUntil = 0;
+    this.resetConfirmTimer = 0;
+    this.modalReturnFocus = null;
     const storedWaypoint = this.readJsonSetting(WAYPOINT_STORAGE_KEY);
     this.waypointTarget = Number.isFinite(storedWaypoint?.x) && Number.isFinite(storedWaypoint?.z)
       ? { x: storedWaypoint.x, z: storedWaypoint.z }
@@ -741,7 +746,7 @@ export class Game {
     this.waypointTarget = Number.isFinite(savedWaypoint?.x) && Number.isFinite(savedWaypoint?.z)
       ? { x: savedWaypoint.x, z: savedWaypoint.z }
       : this.waypointTarget;
-    this.mapFilter = ['all', 'services', 'interiors'].includes(save.map?.filter) ? save.map.filter : 'all';
+    this.mapFilter = ['all', 'services', 'nightlife'].includes(save.map?.filter) ? save.map.filter : 'all';
     this.lastInteriorId = INTERIOR_BY_ID.has(save.interior?.lastId) ? save.interior.lastId : null;
     this.routeKey = '';
     for (const [id, weapon] of Object.entries(this.weapons)) {
@@ -857,6 +862,9 @@ export class Game {
     this.ui['career-ledger'].textContent = `完成 ${this.career.completedContracts} 单 · 竞速 ${this.career.raceWins}/${this.career.completedRaces} 胜 · 累计收入 $${formatMoney(this.career.totalEarned)}`;
     this.ui['career-level'].textContent = `LV ${this.career.level} · ${this.career.xp} XP`;
     this.ui.wallet.querySelector('b').textContent = `$${formatMoney(this.cash)}`;
+    const activeInterior = this.interiorSystem?.activeId;
+    const atGarage = activeInterior === 'garage';
+    const atMarket = activeInterior === 'market';
     const upgrades = [
       ['engine', 'upgrade-engine', '引擎'],
       ['tires', 'upgrade-tires', '轮胎'],
@@ -868,19 +876,27 @@ export class Game {
       if (level >= 3) {
         button.textContent = `${label} Lv3 · MAX`;
         button.disabled = true;
+      } else if (!atGarage) {
+        button.textContent = `${label} · 前往车库`;
+        button.disabled = true;
+        button.title = '车辆升级需要进入 NIGHT SHIFT GARAGE';
       } else {
         const cost = this.career.upgradeCost(type);
         button.textContent = `${label} Lv${level} · $${formatMoney(cost)}`;
         button.disabled = this.cash < cost;
+        button.title = '';
       }
     }
-    this.ui['service-medical'].disabled = this.cash < 120 || this.health >= 100;
-    this.ui['service-armor'].disabled = this.cash < 320 || this.armor >= 100;
+    this.ui['service-medical'].textContent = atMarket ? '医疗 $120' : '医疗 · 前往便利店';
+    this.ui['service-medical'].disabled = !atMarket || this.cash < 120 || this.health >= 100;
+    this.ui['service-armor'].textContent = atMarket ? '护甲 $320' : '护甲 · 前往便利店';
+    this.ui['service-armor'].disabled = !atMarket || this.cash < 320 || this.armor >= 100;
     const maxReserve = this.weaponId === 'smg' ? 96 : 72;
-    this.ui['service-ammo'].disabled = this.cash < 90 || this.weapon.reserve >= maxReserve;
+    this.ui['service-ammo'].textContent = atMarket ? '补弹 $90' : '补弹 · 前往便利店';
+    this.ui['service-ammo'].disabled = !atMarket || this.cash < 90 || this.weapon.reserve >= maxReserve;
     const carData = this.playerCar?.userData.vehicle;
-    this.ui['service-repair'].textContent = carData ? `修车 $${formatMoney(260)}` : '修车（需在车内）';
-    this.ui['service-repair'].disabled = !carData || this.cash < 260 || carData.health >= 100 || carData.destroyed;
+    this.ui['service-repair'].textContent = atGarage ? `修车 $${formatMoney(260)}` : '修车 · 前往车库';
+    this.ui['service-repair'].disabled = !atGarage || !carData || this.cash < 260 || carData.health >= 100 || carData.destroyed;
   }
 
   spendCash(amount) {
@@ -903,6 +919,7 @@ export class Game {
   }
 
   purchaseMedical() {
+    if (this.interiorSystem?.activeId !== 'market') return this.toast('医疗用品需要前往便利店购买');
     if (this.health >= 100) return this.toast('生命值已经满了');
     if (!this.spendCash(120)) return;
     this.health = 100;
@@ -910,6 +927,7 @@ export class Game {
   }
 
   purchaseArmor() {
+    if (this.interiorSystem?.activeId !== 'market') return this.toast('护甲需要前往便利店购买');
     if (this.armor >= 100) return this.toast('护甲已经满了');
     if (!this.spendCash(320)) return;
     this.armor = 100;
@@ -917,6 +935,7 @@ export class Game {
   }
 
   purchaseAmmo() {
+    if (this.interiorSystem?.activeId !== 'market') return this.toast('弹药需要前往便利店补充');
     const maxReserve = this.weaponId === 'smg' ? 96 : 72;
     if (this.weapon.reserve >= maxReserve) return this.toast('备用弹药已经满了');
     if (!this.spendCash(90)) return;
@@ -927,6 +946,7 @@ export class Game {
   }
 
   purchaseRepair() {
+    if (this.interiorSystem?.activeId !== 'garage') return this.toast('车辆维修需要前往车库');
     const car = this.playerCar;
     const data = car?.userData.vehicle;
     if (!data) return this.toast('需要驾驶车辆才能维修');
@@ -941,6 +961,7 @@ export class Game {
   }
 
   purchaseUpgrade(type) {
+    if (this.interiorSystem?.activeId !== 'garage') return this.toast('车辆升级需要前往车库');
     if (this.career.upgrades[type] >= 3) return this.toast('该改装已经满级');
     const cost = this.career.upgradeCost(type);
     if (!this.spendCash(cost)) return;
@@ -2255,6 +2276,7 @@ export class Game {
     this.ui['ammo-reserve'].textContent = String(weapon.reserve);
     this.ui['weapon-hud'].classList.toggle('reloading', weapon.reloading > 0);
     if (this.ui['weapon-button']) this.ui['weapon-button'].textContent = `武器：${this.weaponId === 'smg' ? 'SMG' : '手枪'}`;
+    if (this.touchMode) this.updateTouchHud();
   }
 
   setWeaponEquipped(equipped) {
@@ -2774,10 +2796,7 @@ export class Game {
       if (this.race) this.abortStreetRace('已放弃竞速');
       else this.startStreetRace();
     });
-    this.ui['reset-button'].addEventListener('click', () => {
-      this.setPaused(false);
-      this.resetCareerProgress();
-    });
+    this.ui['reset-button'].addEventListener('click', () => this.handleProgressResetRequest());
     this.ui['service-medical'].addEventListener('click', () => this.purchaseMedical());
     this.ui['service-armor'].addEventListener('click', () => this.purchaseArmor());
     this.ui['service-ammo'].addEventListener('click', () => this.purchaseAmmo());
@@ -3125,11 +3144,99 @@ export class Game {
     }
   }
 
+  handleProgressResetRequest() {
+    const button = this.ui['reset-button'];
+    if (!button) return;
+    const now = performance.now();
+    if (now >= (this.resetConfirmUntil ?? 0)) {
+      this.resetConfirmUntil = now + 4000;
+      button.textContent = '再次点击确认重置';
+      button.classList.add('confirming');
+      this.toast('重置会清空生涯进度 · 4 秒内再次点击确认');
+      window.clearTimeout(this.resetConfirmTimer);
+      this.resetConfirmTimer = window.setTimeout(() => {
+        this.resetConfirmUntil = 0;
+        button.classList.remove('confirming');
+        button.textContent = '重置进度并回到出生点';
+      }, 4000);
+      return;
+    }
+    window.clearTimeout(this.resetConfirmTimer);
+    this.resetConfirmUntil = 0;
+    button.classList.remove('confirming');
+    button.textContent = '重置进度并回到出生点';
+    this.resetCareerProgress();
+  }
+
+  getActiveModal() {
+    for (const id of ['wardrobe-screen', 'world-map-screen', 'interior-screen', 'pause-screen', 'pose-studio']) {
+      const modal = document.getElementById(id);
+      if (modal && !modal.hidden) return modal;
+    }
+    return null;
+  }
+
+  focusModal(id, selector = null) {
+    const modal = typeof id === 'string' ? document.getElementById(id) : id;
+    if (!modal || modal.hidden) return;
+    if (!this.getActiveModal()?.contains(document.activeElement)) {
+      this.modalReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    }
+    const target = (selector && modal.querySelector(selector))
+      ?? modal.querySelector('button:not([disabled]), [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')
+      ?? modal;
+    window.requestAnimationFrame(() => {
+      if (!modal.hidden) target.focus({ preventScroll: true });
+    });
+  }
+
+  restoreModalFocus() {
+    const target = this.modalReturnFocus;
+    this.modalReturnFocus = null;
+    if (target && target.isConnected && !target.closest('[hidden]')) target.focus({ preventScroll: true });
+  }
+
+  trapModalFocus(event) {
+    const modal = this.getActiveModal();
+    if (!modal) return false;
+    const focusable = [...modal.querySelectorAll('button:not([disabled]), [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')]
+      .filter((element) => {
+        const style = getComputedStyle(element);
+        const rect = element.getBoundingClientRect();
+        return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
+      });
+    if (!focusable.length) {
+      event.preventDefault();
+      modal.focus?.();
+      return true;
+    }
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    const active = document.activeElement;
+    if (!modal.contains(active)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus({ preventScroll: true });
+      return true;
+    }
+    if (event.shiftKey && active === first) {
+      event.preventDefault();
+      last.focus({ preventScroll: true });
+      return true;
+    }
+    if (!event.shiftKey && active === last) {
+      event.preventDefault();
+      first.focus({ preventScroll: true });
+      return true;
+    }
+    return true;
+  }
+
   toggleWardrobe(force = null) {
     if (!this.started) return;
     const active = force ?? !this.wardrobeMode;
     if (active === this.wardrobeMode) return;
     if (active) {
+      this.wardrobeOpenedFromPause = this.paused && !this.mapMode && !this.interiorSystem?.activeId;
       if (this.studioMode) this.togglePoseStudio(false);
       if (this.mapMode) {
         this.mapMode = false;
@@ -3141,6 +3248,7 @@ export class Game {
       if (this.interiorSystem?.activeId) this.ui['interior-screen'].hidden = true;
       this.ui['wardrobe-screen'].hidden = false;
       this.renderWardrobe();
+      this.focusModal('wardrobe-screen', '#wardrobe-close');
       this.setWardrobeStatus(`当前造型：${this.wardrobeItemLabel('top', this.playerAppearance.top)} · 6 部位可组合`);
       this.keys = {};
       this.resetTouchInputs();
@@ -3152,6 +3260,13 @@ export class Game {
     if (this.interiorSystem?.activeId) {
       this.ui['interior-screen'].hidden = false;
       this.interiorSystem.setStatus('换装完成 · 服装组合已保存');
+      this.focusModal('interior-screen', '.interior-action, #interior-exit');
+      return;
+    }
+    if (this.wardrobeOpenedFromPause) {
+      this.wardrobeOpenedFromPause = false;
+      this.ui['pause-screen'].hidden = false;
+      this.focusModal('pause-screen', '#resume-button');
       return;
     }
     this.setPaused(false);
@@ -3160,6 +3275,7 @@ export class Game {
   setupInput() {
     window.addEventListener('keydown', (event) => {
       if (!this.started) return;
+      if (event.code === 'Tab' && this.trapModalFocus(event)) return;
       if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.code)) event.preventDefault();
       if (event.code === 'KeyM' && !event.repeat && !this.studioMode) {
         event.preventDefault();
@@ -3353,6 +3469,8 @@ export class Game {
     if (poseButton) poseButton.textContent = this.touchMode ? '镜头' : 'P 镜头';
     const mapButton = document.getElementById('map-button');
     if (mapButton) mapButton.textContent = this.touchMode ? '地图' : 'M 地图';
+    const wardrobeButton = this.ui['wardrobe-button'];
+    if (wardrobeButton) wardrobeButton.textContent = this.touchMode ? '衣橱' : 'O 衣橱';
     this.ui['sound-button'].textContent = this.audio.muted
       ? (this.touchMode ? '静音' : 'MUTED')
       : (this.touchMode ? '声音' : 'SOUND');
@@ -3376,7 +3494,7 @@ export class Game {
     fire.textContent = this.weapon.equipped ? 'FIRE' : 'HIT';
     fire.classList.toggle('visible', this.touchMode && onFoot && !busy);
     weapon.hidden = !(this.touchMode && onFoot && !busy);
-    weapon.textContent = this.weaponId === 'smg' ? 'SMG' : 'GUN';
+    weapon.textContent = `${this.weaponId === 'smg' ? 'SMG' : 'GUN'} ${this.weapon.ammo}`;
     weapon.classList.toggle('armed', this.weapon.equipped);
     weapon.setAttribute('aria-pressed', String(this.weapon.equipped));
     crouch.hidden = !(this.touchMode && onFoot && !busy);
@@ -3759,6 +3877,7 @@ export class Game {
       this.audio.stopRadio();
       this.releaseWakeLock();
       if (!this.isMobile && document.pointerLockElement) document.exitPointerLock();
+      this.focusModal('pause-screen', '#resume-button');
       this.scheduleSave('pause', 120);
     } else {
       this.lastRenderTime = 0;
@@ -3767,6 +3886,7 @@ export class Game {
       this.audio.enter();
       if (this.mode === 'vehicle') this.audio.startRadio();
       this.requestWakeLock();
+      this.restoreModalFocus();
     }
     this.updateOrientationHint();
   }
@@ -3800,6 +3920,7 @@ export class Game {
       if (this.interiorSystem?.activeId) this.ui['interior-screen'].hidden = true;
       this.ui['world-map-screen'].hidden = false;
       this.renderWorldMap();
+      this.focusModal('world-map-screen', '#world-map-close');
       this.keys = {};
       this.resetTouchInputs();
       if (!this.isMobile && document.pointerLockElement) document.exitPointerLock();
@@ -3813,6 +3934,7 @@ export class Game {
     }
     if (this.mapOpenedFromPause) {
       this.ui['pause-screen'].hidden = false;
+      this.focusModal('pause-screen', '#resume-button');
       return;
     }
     this.setPaused(false);
@@ -3842,7 +3964,7 @@ export class Game {
   }
 
   visibleInteriors() {
-    if (this.mapFilter === 'interiors') return INTERIORS;
+    if (this.mapFilter === 'nightlife') return INTERIORS.filter((interior) => interior.id === 'club');
     if (this.mapFilter === 'services') return INTERIORS.filter((interior) => interior.id !== 'club');
     return INTERIORS;
   }
@@ -5103,19 +5225,19 @@ export class Game {
   }
 
   getMoveInput(target = new THREE.Vector2()) {
-    const forward = (this.keys.KeyW || this.keys.ArrowUp ? 1 : 0) - (this.keys.KeyS || this.keys.ArrowDown ? 1 : 0) - this.touch.y;
-    const right = (this.keys.KeyD || this.keys.ArrowRight ? 1 : 0) - (this.keys.KeyA || this.keys.ArrowLeft ? 1 : 0) + this.touch.x;
+    const forward = (this.keys.KeyW ? 1 : 0) - (this.keys.KeyS ? 1 : 0) - this.touch.y;
+    const right = (this.keys.KeyD ? 1 : 0) - (this.keys.KeyA ? 1 : 0) + this.touch.x;
     target.set(right, forward, 0);
     if (target.lengthSq() > 1) target.normalize();
     return target;
   }
 
   getThrottle() {
-    return clamp((this.keys.KeyW || this.keys.ArrowUp ? 1 : 0) - (this.keys.KeyS || this.keys.ArrowDown ? 1 : 0) - this.touch.y, -1, 1);
+    return clamp((this.keys.KeyW ? 1 : 0) - (this.keys.KeyS ? 1 : 0) - this.touch.y, -1, 1);
   }
 
   getSteering() {
-    return clamp((this.keys.KeyD || this.keys.ArrowRight ? 1 : 0) - (this.keys.KeyA || this.keys.ArrowLeft ? 1 : 0) + this.touch.x, -1, 1);
+    return clamp((this.keys.KeyD ? 1 : 0) - (this.keys.KeyA ? 1 : 0) + this.touch.x, -1, 1);
   }
 
   updateFoot(dt) {

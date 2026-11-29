@@ -1539,7 +1539,7 @@ function createRoadNetwork(parent, roads, textures) {
     polygonOffsetUnits: -8,
   };
   const yellow = cachedMaterial('osmLaneYellow', () => new THREE.MeshStandardMaterial({ color: 0xf1c558, roughness: 0.62, emissive: 0x2c2007, emissiveIntensity: 0.08, ...paintOptions }));
-  const white = cachedMaterial('osmLaneWhite', () => new THREE.MeshStandardMaterial({ color: 0xeee8d9, roughness: 0.64, ...paintOptions }));
+  const white = cachedMaterial('osmLaneWhite', () => new THREE.MeshStandardMaterial({ color: 0xd2cabd, roughness: 0.8, ...paintOptions }));
   const tireWear = cachedMaterial('osmTireWear', () => new THREE.MeshBasicMaterial({
     color: 0x101923,
     transparent: true,
@@ -2282,8 +2282,8 @@ function createNeonRoadReflections(parent, roads, focus = { x: 583.5, z: 38.5 })
 
 function createStreetSurfaceDetails(parent, roads) {
   const white = cachedMaterial('osmCrosswalkPaint', () => new THREE.MeshStandardMaterial({
-    color: 0xf1e9d9,
-    roughness: 0.58,
+    color: 0xd3c9b6,
+    roughness: 0.84,
     polygonOffset: true,
     polygonOffsetFactor: -7,
     polygonOffsetUnits: -14,

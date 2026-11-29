@@ -141,6 +141,77 @@ try {
   assert(baseline.roadObstacles === 0, `${baseline.roadObstacles} static props still block the drivable street network.`);
   assert(baseline.limits.sedan === 15 && baseline.limits.truck === 30 && baseline.limits.motorcycle === 10, 'Vehicle durability limits changed unexpectedly.');
 
+  const arrowBefore = await desktop.page.evaluate(() => {
+    const game = window.__VICE_HORIZON__;
+    return { x: game.player.position.x, z: game.player.position.z, tilt: game.cameraTilt };
+  });
+  await desktop.page.keyboard.down('ArrowUp');
+  await desktop.page.waitForTimeout(320);
+  await desktop.page.keyboard.up('ArrowUp');
+  const arrowAfter = await desktop.page.evaluate(() => {
+    const game = window.__VICE_HORIZON__;
+    return { x: game.player.position.x, z: game.player.position.z, tilt: game.cameraTilt };
+  });
+  assert(Math.hypot(arrowAfter.x - arrowBefore.x, arrowAfter.z - arrowBefore.z) < 0.02, 'Arrow keys still move the player.');
+  assert(Math.abs(arrowAfter.tilt - arrowBefore.tilt) > 0.02, 'Arrow keys no longer control the camera.');
+  await desktop.page.evaluate(() => { window.__VICE_HORIZON__.cameraTilt = 0.16; });
+
+  await desktop.page.keyboard.press('Escape');
+  await desktop.page.waitForSelector('#pause-screen:not([hidden])', { timeout: 5000 });
+  await desktop.page.waitForTimeout(180);
+  const pauseAudit = await desktop.page.evaluate(() => {
+    const game = window.__VICE_HORIZON__;
+    const screen = document.getElementById('pause-screen');
+    screen.scrollTop = 260;
+    const disabledServices = ['service-medical', 'service-armor', 'service-ammo', 'service-repair', 'upgrade-engine']
+      .every((id) => document.getElementById(id).disabled);
+    return {
+      focus: document.activeElement.id,
+      scrollable: screen.scrollHeight > screen.clientHeight && screen.scrollTop > 0,
+      disabledServices,
+    };
+  });
+  assert(pauseAudit.focus === 'resume-button' && pauseAudit.scrollable, 'Pause focus or scrolling is broken.');
+  assert(pauseAudit.disabledServices, 'Pause menu still bypasses garage and market services.');
+  const resetFirstClick = await desktop.page.evaluate(() => {
+    const game = window.__VICE_HORIZON__;
+    game.cash = 54321;
+    const button = document.getElementById('reset-button');
+    button.click();
+    return {
+      cash: game.cash,
+      confirming: button.classList.contains('confirming'),
+      text: button.textContent,
+    };
+  });
+  assert(resetFirstClick.cash === 54321 && resetFirstClick.confirming && resetFirstClick.text.includes('确认'), 'Reset became destructive on the first click.');
+  await desktop.page.evaluate(() => {
+    const game = window.__VICE_HORIZON__;
+    window.clearTimeout(game.resetConfirmTimer);
+    game.resetConfirmUntil = 0;
+    const button = document.getElementById('reset-button');
+    button.classList.remove('confirming');
+    button.textContent = '重置进度并回到出生点';
+  });
+  await desktop.page.click('#wardrobe-menu-button');
+  await desktop.page.waitForSelector('#wardrobe-screen:not([hidden])', { timeout: 5000 });
+  await desktop.page.waitForTimeout(120);
+  const wardrobeFromPause = await desktop.page.evaluate(() => ({
+    focus: document.activeElement.id,
+    pauseHidden: document.getElementById('pause-screen').hidden,
+  }));
+  assert(wardrobeFromPause.focus === 'wardrobe-close' && wardrobeFromPause.pauseHidden, 'Wardrobe modal focus or pause handoff failed.');
+  await desktop.page.keyboard.press('Escape');
+  await desktop.page.waitForTimeout(140);
+  const wardrobeBackToPause = await desktop.page.evaluate(() => ({
+    pauseHidden: document.getElementById('pause-screen').hidden,
+    focus: document.activeElement.id,
+    wardrobe: window.__VICE_HORIZON__.wardrobeMode,
+  }));
+  assert(!wardrobeBackToPause.pauseHidden && !wardrobeBackToPause.wardrobe && wardrobeBackToPause.focus === 'resume-button', 'Closing wardrobe from pause did not return to pause.');
+  await desktop.page.click('#resume-button');
+  await desktop.page.waitForTimeout(140);
+
   await desktop.page.keyboard.press('p');
   await desktop.page.waitForSelector('#pose-studio:not([hidden])', { timeout: 5000 });
   await desktop.page.evaluate(() => {
@@ -217,21 +288,32 @@ try {
 
   await desktop.page.keyboard.press('m');
   await desktop.page.waitForSelector('#world-map-screen:not([hidden])', { timeout: 5000 });
+  await desktop.page.waitForTimeout(120);
+  const mapFocus = await desktop.page.evaluate(() => document.activeElement.id);
+  assert(mapFocus === 'world-map-close', 'World map did not receive keyboard focus.');
   const mapBox = await desktop.page.locator('#world-map-canvas').boundingBox();
   await desktop.page.mouse.click(mapBox.x + mapBox.width * 0.54, mapBox.y + mapBox.height * 0.46);
   await desktop.page.waitForTimeout(180);
   const mapState = await desktop.page.evaluate(() => {
     const game = window.__VICE_HORIZON__;
+    const filterCounts = {};
+    for (const button of document.querySelectorAll('[data-map-filter]')) {
+      button.click();
+      filterCounts[button.dataset.mapFilter] = document.querySelectorAll('.world-map-poi').length;
+    }
+    document.querySelector('[data-map-filter="all"]').click();
     return {
       active: game.mapMode,
       waypoint: game.waypointTarget,
       route: game.routePoints.length,
       pois: document.querySelectorAll('.world-map-poi').length,
       filters: document.querySelectorAll('[data-map-filter]').length,
+      filterCounts,
     };
   });
   assert(mapState.active && mapState.waypoint && mapState.route > 1, 'Full map waypoint or road route failed.');
   assert(mapState.pois === 4 && mapState.filters === 3, 'Full map POI filters failed.');
+  assert(mapState.filterCounts.all === 4 && mapState.filterCounts.services === 3 && mapState.filterCounts.nightlife === 1, 'Map filter categories are redundant or incorrect.');
   await desktop.page.click('#world-map-close');
   await desktop.page.waitForTimeout(160);
 
@@ -530,6 +612,11 @@ try {
   await mobile.page.waitForTimeout(500);
   const mobileState = await mobile.page.evaluate(() => {
     const game = window.__VICE_HORIZON__;
+    game.toggleWeapon();
+    const targetSize = (id) => {
+      const rect = document.getElementById(id).getBoundingClientRect();
+      return { width: rect.width, height: rect.height };
+    };
     return {
       quality: game.quality,
       bloom: game.bloomPass.enabled,
@@ -544,6 +631,13 @@ try {
       mapWidth: document.getElementById('map-wrap').getBoundingClientRect().width,
       mapToggleVisible: getComputedStyle(document.getElementById('map-toggle')).display !== 'none',
       qualityStatus: document.getElementById('quality-status')?.textContent ?? '',
+      wardrobeLabel: document.getElementById('wardrobe-button').textContent,
+      mapButtonSize: targetSize('map-button'),
+      mapToggleSize: targetSize('map-toggle'),
+      crouchSize: targetSize('touch-crouch'),
+      reticle: getComputedStyle(document.querySelector('.reticle')).display,
+      weaponHud: getComputedStyle(document.getElementById('weapon-hud')).display,
+      weaponButton: document.getElementById('touch-weapon').textContent,
     };
   });
   assert(mobileState.quality === 'cinematic' && mobileState.bloom, 'Mobile did not default to cinematic quality.');
@@ -553,6 +647,9 @@ try {
   assert(mobileState.canvas[0] >= 1800, `Mobile canvas is unexpectedly small: ${mobileState.canvas.join('x')}`);
   assert(mobileState.mapCompact && mobileState.mapWidth <= 96 && mobileState.mapToggleVisible, 'Mobile minimap did not start compact.');
   assert(/MSAA/.test(mobileState.qualityStatus), 'Quality settings did not expose renderer details.');
+  assert(mobileState.wardrobeLabel === '衣橱', 'Touch UI still exposes desktop keyboard labels.');
+  assert(mobileState.mapButtonSize.height >= 44 && mobileState.mapToggleSize.height >= 44 && mobileState.crouchSize.height >= 44, 'Touch targets remain below 44px.');
+  assert(mobileState.reticle !== 'none' && mobileState.weaponHud === 'none' && /\d/.test(mobileState.weaponButton), 'Mobile aiming reticle or compact ammo HUD failed.');
   await mobile.page.tap('#map-toggle');
   await mobile.page.waitForSelector('#world-map-screen:not([hidden])', { timeout: 5000 });
   const expandedMap = await mobile.page.evaluate(() => ({
@@ -596,9 +693,11 @@ try {
   });
   await offline.page.tap('#start-button');
   await offline.page.waitForTimeout(2200);
-  await offline.page.evaluate(async () => {
+  const offlineCaches = await offline.page.evaluate(async () => {
     if ('serviceWorker' in navigator) await navigator.serviceWorker.ready;
+    return 'caches' in window ? caches.keys() : [];
   });
+  assert(offlineCaches.includes('vice-horizon-v12'), 'Offline cache version is out of sync with the service worker.');
   await offline.context.setOffline(true);
   await offline.page.reload({ waitUntil: 'domcontentloaded', timeout: 45000 });
   await offline.page.waitForSelector('#loading.gone', { timeout: 45000 });
@@ -607,7 +706,7 @@ try {
   assert(offline.errors.length === 0, `Offline console errors: ${offline.errors.join(' | ')}`);
   await offline.context.close();
 
-  console.log(JSON.stringify({ ok: true, baseline, poseState, wardrobeState, wardrobeClosed, restored, raceStart, raceFinish, environment, environmentSettled, vehicleCollision, mobileState, coverState, offlineReady }, null, 2));
+  console.log(JSON.stringify({ ok: true, baseline, arrowBefore, arrowAfter, pauseAudit, wardrobeBackToPause, poseState, wardrobeState, wardrobeClosed, restored, raceStart, raceFinish, environment, environmentSettled, vehicleCollision, mapState, mobileState, coverState, offlineCaches, offlineReady }, null, 2));
 } finally {
   await browser?.close().catch(() => {});
   preview.kill('SIGTERM');

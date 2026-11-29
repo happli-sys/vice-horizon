@@ -131,6 +131,7 @@ export class InteriorSystem {
     }
     this.setStatus(`${interior.label} · 已进入`);
     this.game.audio.tone(420, 0.09, 'triangle', 0.025);
+    this.game.focusModal('interior-screen', '.interior-action, #interior-exit');
     return true;
   }
 

@@ -10,12 +10,17 @@ const retryButton = document.getElementById('loading-retry');
 const versionNode = document.getElementById('loading-version');
 let settled = false;
 const bootStartedAt = performance.now();
-const OFFLINE_CACHE = 'vice-horizon-v10';
+const OFFLINE_CACHE = 'vice-horizon-v12';
 
 window.__VH_VERSION__ = APP_VERSION;
 window.__VH_ERRORS__ = window.__VH_ERRORS__ ?? [];
 window.__VH_BOOT_STARTED_AT__ = bootStartedAt;
-if (versionNode) versionNode.textContent = `BUILD ${APP_VERSION}`;
+const debugBuild = new URLSearchParams(location.search).has('debug')
+  || new URLSearchParams(location.search).has('diag');
+if (versionNode) {
+  versionNode.hidden = !debugBuild;
+  versionNode.textContent = debugBuild ? `BUILD ${APP_VERSION}` : '';
+}
 
 function recordRuntimeError(error) {
   const message = error?.message || String(error);

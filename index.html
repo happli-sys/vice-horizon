@@ -168,7 +168,7 @@
           <div class="start-footer"><span>OPENSTREETMAP · CC0 PBR · QUATERNIUS</span><span>18:42 · 28°C</span></div>
         </div>
 
-        <div class="screen pause-screen" id="pause-screen" hidden>
+        <div class="screen pause-screen" id="pause-screen" role="dialog" aria-modal="true" aria-label="暂停菜单" hidden>
           <div class="pause-panel">
             <p class="eyebrow">VICE HORIZON</p>
             <h2>暂停</h2>
@@ -249,7 +249,7 @@
           </div>
         </div>
 
-        <section class="wardrobe-screen" id="wardrobe-screen" hidden aria-label="人物衣橱">
+        <section class="wardrobe-screen" id="wardrobe-screen" role="dialog" aria-modal="true" hidden aria-label="人物衣橱">
           <div class="wardrobe-glow"></div>
           <header class="wardrobe-head">
             <div>
@@ -299,7 +299,7 @@
           </div>
         </section>
 
-        <section class="world-map-screen" id="world-map-screen" hidden aria-label="城市地图与导航">
+        <section class="world-map-screen" id="world-map-screen" role="dialog" aria-modal="true" hidden aria-label="城市地图与导航">
           <header class="world-map-head">
             <div>
               <span>VICE HORIZON · NAVIGATION</span>
@@ -318,7 +318,7 @@
                 <div class="world-map-filters" id="world-map-filters">
                   <button type="button" data-map-filter="all" class="active">全部</button>
                   <button type="button" data-map-filter="services">服务</button>
-                  <button type="button" data-map-filter="interiors">室内</button>
+                  <button type="button" data-map-filter="nightlife">夜生活</button>
                 </div>
               </div>
               <div class="world-map-block">
@@ -342,7 +342,7 @@
           </div>
         </section>
 
-        <section class="interior-screen" id="interior-screen" hidden aria-label="室内空间">
+        <section class="interior-screen" id="interior-screen" role="dialog" aria-modal="true" hidden aria-label="室内空间">
           <div class="interior-atmosphere" aria-hidden="true"><i></i><i></i><i></i></div>
           <header class="interior-head">
             <div>
@@ -439,7 +439,7 @@
           <div class="loading-bar"><i id="loading-bar-fill"></i></div>
           <span id="loading-status">正在连接城市资源</span>
           <small id="loading-detail">首次进入约 10 MB，其余资源会在进城后后台加载</small>
-          <small class="loading-version" id="loading-version">BUILD</small>
+          <small class="loading-version" id="loading-version" hidden>BUILD</small>
           <button class="loading-retry" id="loading-retry" type="button" hidden>重新加载</button>
         </div>
       </div>
