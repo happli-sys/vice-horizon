@@ -4,7 +4,29 @@ import { RenderPipeline } from '../render/RenderPipeline.js';
 import { createRealCity } from '../world/realCity.js';
 import { PoseStudio } from './PoseStudio.js';
 import { createVehicle, updateVehicleVisual, setVehicleDoorOpen, upgradeHeroVehicle, vehicleTypeForArea, VEHICLE_CONFIGS } from '../world/vehicles.js';
-import { createCharacter, createDetailedCharacter, animateCharacter, playCharacterAction, cancelCharacterAction, poseCharacterReach, preloadInitialCharacters, preloadCrowdCharacters, loadPlayerOutfit, getPlayerOutfit, PLAYER_OUTFITS, PLAYER_COLORWAYS, DEFAULT_PLAYER_OUTFIT } from '../world/characters.js';
+import {
+  createCharacter,
+  createDetailedCharacter,
+  animateCharacter,
+  playCharacterAction,
+  cancelCharacterAction,
+  poseCharacterReach,
+  preloadInitialCharacters,
+  preloadCrowdCharacters,
+  loadPlayerOutfit,
+  getPlayerOutfit,
+  PLAYER_OUTFITS,
+  PLAYER_COLORWAYS,
+  DEFAULT_PLAYER_OUTFIT,
+  DEFAULT_APPEARANCE,
+  WARDROBE_SLOTS,
+  wardrobeItemsForSlot,
+  normalizeAppearance,
+  getOuterLayer,
+  getAccessory,
+  appearanceFingerprint,
+  validateWardrobeCatalog,
+} from '../world/characters.js';
 import { createVehicleEffects } from '../world/effects.js';
 import { initBlobShadowSystem, releaseBlobShadows, updateBlobShadows } from '../world/shadows.js';
 import { MAT } from '../world/materials.js';
@@ -13,6 +35,8 @@ import { SaveStore, SAVE_SCHEMA_VERSION } from './persistence/SaveStore.js';
 import { CareerSystem } from './systems/CareerSystem.js';
 import { EnvironmentSystem } from './systems/EnvironmentSystem.js';
 import { QualityManager, QUALITY_PRESETS, QUALITY_STORAGE_KEY } from './quality/QualityManager.js';
+import { NavigationSystem } from './systems/NavigationSystem.js';
+import { InteriorSystem, INTERIORS, INTERIOR_BY_ID, validateInteriorCatalog } from './systems/InteriorSystem.js';
 import {
   clamp,
   damp,
@@ -41,6 +65,11 @@ const PLAYER_RUN_SPEED = 9.6;
 const HAPTICS_STORAGE_KEY = 'vice-horizon-haptics-v1';
 const PLAYER_OUTFIT_STORAGE_KEY = 'vice-horizon-player-outfit-v1';
 const PLAYER_COLORWAY_STORAGE_KEY = 'vice-horizon-player-colorway-v1';
+const PLAYER_APPEARANCE_STORAGE_KEY = 'vice-horizon-player-appearance-v2';
+const PLAYER_PRESETS_STORAGE_KEY = 'vice-horizon-player-presets-v1';
+const WARDROBE_UNLOCK_STORAGE_KEY = 'vice-horizon-wardrobe-unlocks-v1';
+const WAYPOINT_STORAGE_KEY = 'vice-horizon-waypoint-v1';
+const UX_STORAGE_KEY = 'vice-horizon-ux-settings-v1';
 const PLAYER_CHARACTER_OPTIONS = {
   isPlayer: true,
   seed: 0.33,
@@ -100,6 +129,22 @@ function disposeVehicleGeometry(vehicle) {
     geometries.add(child.geometry);
   });
   geometries.forEach((geometry) => geometry.dispose());
+}
+
+function disposeCharacterGeometry(character) {
+  if (!character) return;
+  const geometries = new Set();
+  const materials = new Set();
+  character.traverse((child) => {
+    if (!child.isMesh) return;
+    if (child.geometry && !child.geometry.userData?.shared) geometries.add(child.geometry);
+    const entries = Array.isArray(child.material) ? child.material : [child.material];
+    for (const material of entries) {
+      if (material && !material.userData?.shared) materials.add(material);
+    }
+  });
+  for (const geometry of geometries) geometry.dispose();
+  for (const material of materials) material.dispose();
 }
 
 function smooth01(value) {
@@ -367,11 +412,60 @@ export class Game {
     this.poseStudio = null;
     this.studioMode = false;
     this.wardrobeMode = false;
-    this.playerOutfitId = getPlayerOutfit(this.readSetting(PLAYER_OUTFIT_STORAGE_KEY) ?? DEFAULT_PLAYER_OUTFIT).id;
+    this.wardrobeSlot = 'head';
+    const storedAppearance = this.readJsonSetting(PLAYER_APPEARANCE_STORAGE_KEY);
+    this.playerAppearance = normalizeAppearance(storedAppearance ?? {
+      outfitId: this.readSetting(PLAYER_OUTFIT_STORAGE_KEY) ?? DEFAULT_PLAYER_OUTFIT,
+    });
+    this.playerOutfitId = this.playerAppearance.top;
     this.playerColorwayId = PLAYER_COLORWAYS.some((entry) => entry.id === this.readSetting(PLAYER_COLORWAY_STORAGE_KEY))
       ? this.readSetting(PLAYER_COLORWAY_STORAGE_KEY)
       : 'original';
+    this.playerAppearancePrevious = { ...this.playerAppearance };
+    this.playerPresets = Array.isArray(this.readJsonSetting(PLAYER_PRESETS_STORAGE_KEY))
+      ? this.readJsonSetting(PLAYER_PRESETS_STORAGE_KEY).slice(0, 5)
+      : [];
+    const storedUnlocks = this.readJsonSetting(WARDROBE_UNLOCK_STORAGE_KEY);
+    this.wardrobeUnlocks = new Set(Array.isArray(storedUnlocks) ? storedUnlocks : [
+      'outer:none', 'outer:neon-shell', 'accessory:none', 'accessory:shades', 'accessory:chain',
+    ]);
+    this.wardrobePendingUnlock = null;
     this.wardrobeBusy = false;
+    this.uxSettings = {
+      subtitles: true,
+      cameraShake: true,
+      motion: true,
+      textScale: 1,
+      masterVolume: 0.8,
+      ...(this.readJsonSetting(UX_STORAGE_KEY) ?? {}),
+    };
+    this.mapMode = false;
+    this.mapFilter = 'all';
+    const storedWaypoint = this.readJsonSetting(WAYPOINT_STORAGE_KEY);
+    this.waypointTarget = Number.isFinite(storedWaypoint?.x) && Number.isFinite(storedWaypoint?.z)
+      ? { x: storedWaypoint.x, z: storedWaypoint.z }
+      : null;
+    this.navigation = null;
+    this.routePoints = [];
+    this.routeKey = '';
+    this.routeComputedAt = -Infinity;
+    this.routeAccumulator = 0;
+    this.interiorSystem = null;
+    this.lastInteriorId = null;
+    this.policePhase = 'clear';
+    this.policeSearchTimer = 0;
+    this.policeSearchDuration = 0;
+    this.policeLastKnown = new THREE.Vector3();
+    this.policeSearchCenter = new THREE.Vector3();
+    this.policeSearchRadius = 58;
+    this.policeSpotted = false;
+    this.policeSightingCooldown = 0;
+    this.bustedCount = 0;
+    this.worldInteriorMarkers = [];
+    const contentErrors = [...validateWardrobeCatalog(), ...validateInteriorCatalog()];
+    if (contentErrors.length) console.warn('VICE HORIZON content validation failed.', contentErrors);
+    window.__VH_CONTENT_ERRORS__ = contentErrors;
+    window.__VH_CONTENT_REVISION__ = 4;
   }
 
   readSetting(key) {
@@ -385,6 +479,23 @@ export class Game {
   writeSetting(key, value) {
     try {
       window.localStorage.setItem(key, value);
+    } catch {
+      // Private browsing can reject storage. Settings still apply this session.
+    }
+  }
+
+  readJsonSetting(key) {
+    try {
+      const raw = window.localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  writeJsonSetting(key, value) {
+    try {
+      window.localStorage.setItem(key, JSON.stringify(value));
     } catch {
       // Private browsing can reject storage. Settings still apply this session.
     }
@@ -487,6 +598,17 @@ export class Game {
       armor: this.armor,
       career: this.career.snapshot(),
       environment: this.environment.snapshot(),
+      appearance: { ...this.playerAppearance },
+      wardrobeUnlocks: [...this.wardrobeUnlocks],
+      colorwayId: this.playerColorwayId,
+      settings: { ...this.uxSettings },
+      map: {
+        waypoint: this.waypointTarget ? { ...this.waypointTarget } : null,
+        filter: this.mapFilter,
+      },
+      interior: {
+        lastId: this.interiorSystem?.activeId ?? this.lastInteriorId ?? null,
+      },
       player: {
         position: this.player.position.toArray(),
         yaw: this.player.rotation.y,
@@ -520,6 +642,15 @@ export class Game {
       heat: {
         level: this.heat,
         remaining: this.heatTimer,
+      },
+      police: {
+        phase: this.policePhase,
+        searchTimer: this.policeSearchTimer,
+        searchDuration: this.policeSearchDuration,
+        searchCenter: this.policeSearchCenter?.toArray?.() ?? null,
+        lastKnown: this.policeLastKnown?.toArray?.() ?? null,
+        searchRadius: this.policeSearchRadius,
+        bustedCount: this.bustedCount,
       },
       vehicle: vehicle ? {
         id: car.userData.vehicleId ?? null,
@@ -592,6 +723,26 @@ export class Game {
     this.armor = clamp(Number(save.armor) || 0, 0, 100);
     this.career.hydrate(save.career);
     this.environment.hydrate(save.environment);
+    this.playerAppearance = normalizeAppearance(save.appearance ?? {
+      outfitId: this.readSetting(PLAYER_OUTFIT_STORAGE_KEY) ?? DEFAULT_PLAYER_OUTFIT,
+    });
+    this.playerOutfitId = this.playerAppearance.top;
+    this.playerColorwayId = PLAYER_COLORWAYS.some((entry) => entry.id === save.colorwayId)
+      ? save.colorwayId
+      : this.playerColorwayId;
+    this.wardrobeUnlocks = new Set(Array.isArray(save.wardrobeUnlocks) ? save.wardrobeUnlocks : [
+      'outer:none', 'outer:neon-shell', 'accessory:none', 'accessory:shades', 'accessory:chain',
+    ]);
+    this.playerAppearancePrevious = { ...this.playerAppearance };
+    this.uxSettings = { ...this.uxSettings, ...(save.settings ?? {}) };
+    this.updateUxSettingsUi();
+    const savedWaypoint = save.map?.waypoint;
+    this.waypointTarget = Number.isFinite(savedWaypoint?.x) && Number.isFinite(savedWaypoint?.z)
+      ? { x: savedWaypoint.x, z: savedWaypoint.z }
+      : this.waypointTarget;
+    this.mapFilter = ['all', 'services', 'interiors'].includes(save.map?.filter) ? save.map.filter : 'all';
+    this.lastInteriorId = INTERIOR_BY_ID.has(save.interior?.lastId) ? save.interior.lastId : null;
+    this.routeKey = '';
     for (const [id, weapon] of Object.entries(this.weapons)) {
       const saved = save.weapon?.inventory?.[id];
       weapon.ammo = clamp(Number(saved?.ammo) || 0, 0, weapon.magazineSize);
@@ -609,6 +760,7 @@ export class Game {
     this.player.position.set(position[0], this.city.getGroundHeight(position[0], position[2]), position[2]);
     this.player.rotation.y = Number(save.player?.yaw) || this.city.spawnYaw;
     this.player.visible = true;
+    this.rebuildPlayerAppearance();
     this.mode = 'foot';
     this.playerCar = null;
     this.cameraYaw = Number(save.camera?.yaw) || this.player.rotation.y;
@@ -623,6 +775,18 @@ export class Game {
     this.ui.reticle.classList.toggle('armed', this.weapon.equipped);
     this.setWanted(clamp(Number(save.heat?.level) || 0, 0, 5));
     if (this.heat > 0) this.heatTimer = Math.max(8, Number(save.heat?.remaining) || 0);
+    this.policePhase = ['clear', 'pursuit', 'search'].includes(save.police?.phase)
+      ? save.police.phase
+      : (this.heat > 0 ? 'pursuit' : 'clear');
+    this.policeSearchTimer = Math.max(0, Number(save.police?.searchTimer) || 0);
+    this.policeSearchDuration = Math.max(0, Number(save.police?.searchDuration) || 0);
+    this.policeSearchRadius = clamp(Number(save.police?.searchRadius) || 58, 18, 120);
+    this.bustedCount = Math.max(0, Number(save.police?.bustedCount) || 0);
+    if (Array.isArray(save.police?.searchCenter)) this.policeSearchCenter.fromArray(save.police.searchCenter);
+    else this.policeSearchCenter.copy(this.player.position);
+    if (Array.isArray(save.police?.lastKnown)) this.policeLastKnown.fromArray(save.police.lastKnown);
+    else this.policeLastKnown.copy(this.player.position);
+    this.updateNavigationRoute(true);
     this.updateWeaponHud();
     this.updateHud();
     this.updateCareerHud();
@@ -1312,6 +1476,7 @@ export class Game {
   async createWorld(onAssetProgress = null, characterPromise = Promise.resolve()) {
     initBlobShadowSystem(this.scene);
     this.city = await createRealCity(this.scene, this.renderer, { onProgress: onAssetProgress });
+    this.navigation = new NavigationSystem(this.city.mapRoadSegments ?? []);
     this.effects = createVehicleEffects(this.scene);
     this.waterEdgeX = this.city.waterEdgeX;
     this.worldBounds = this.city.bounds;
@@ -1324,7 +1489,7 @@ export class Game {
     await characterPromise;
     this.player = createDetailedCharacter({
       ...PLAYER_CHARACTER_OPTIONS,
-      outfitId: this.playerOutfitId,
+      appearance: this.playerAppearance,
       colorwayId: this.playerColorwayId,
     });
     this.player.position.copy(this.city.spawn);
@@ -1336,6 +1501,7 @@ export class Game {
     this.createVehicles();
     this.createPedestrians();
     this.createObjectiveMarker();
+    this.createInteriorEntrances();
     this.createCombatEffects();
     this.createPickups();
 
@@ -1758,6 +1924,79 @@ export class Game {
     this.setObjectiveState('steal');
   }
 
+  createInteriorEntrances() {
+    const errors = validateInteriorCatalog();
+    if (errors.length) console.warn('Interior content validation failed.', errors);
+    this.worldInteriorMarkers = [];
+    for (const interior of INTERIORS) {
+      const group = new THREE.Group();
+      group.name = `InteriorEntrance:${interior.id}`;
+      group.userData.interiorId = interior.id;
+      const ground = this.city.getGroundHeight(interior.entry.x, interior.entry.z);
+      group.position.set(interior.entry.x, ground + 0.025, interior.entry.z);
+
+      const accent = new THREE.Color(interior.accent);
+      const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(1.0, 0.035, 7, 32),
+        new THREE.MeshBasicMaterial({
+          color: accent,
+          transparent: true,
+          opacity: 0.78,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        }),
+      );
+      ring.rotation.x = Math.PI / 2;
+      group.add(ring);
+
+      const post = new THREE.Mesh(
+        new THREE.BoxGeometry(0.08, 2.2, 0.08),
+        new THREE.MeshStandardMaterial({ color: 0x171a21, emissive: accent, emissiveIntensity: 0.38, roughness: 0.4 }),
+      );
+      post.position.set(-0.48, 1.1, 0);
+      const lintel = new THREE.Mesh(
+        new THREE.BoxGeometry(1.35, 0.08, 0.1),
+        post.material,
+      );
+      lintel.position.set(0, 2.18, 0);
+      group.add(post, lintel);
+
+      const labelCanvas = makeCanvas(512, 72);
+      labelCanvas.ctx.fillStyle = 'rgba(7,7,12,0.82)';
+      labelCanvas.ctx.fillRect(0, 0, 512, 72);
+      labelCanvas.ctx.strokeStyle = interior.accent;
+      labelCanvas.ctx.lineWidth = 3;
+      labelCanvas.ctx.strokeRect(2, 2, 508, 68);
+      labelCanvas.ctx.fillStyle = interior.accent;
+      labelCanvas.ctx.font = '700 22px "Arial Narrow", sans-serif';
+      labelCanvas.ctx.letterSpacing = '4px';
+      labelCanvas.ctx.fillText(`${interior.label.toUpperCase()}  /  ${interior.name}`, 22, 31);
+      labelCanvas.ctx.fillStyle = 'rgba(255,245,232,0.55)';
+      labelCanvas.ctx.font = '600 14px monospace';
+      labelCanvas.ctx.fillText('按 E 进入 · ENTER', 22, 55);
+      const labelTexture = canvasTexture(labelCanvas.canvas);
+      const label = new THREE.Mesh(
+        new THREE.PlaneGeometry(3.2, 0.45),
+        new THREE.MeshBasicMaterial({ map: labelTexture, transparent: true, depthWrite: false, side: THREE.DoubleSide }),
+      );
+      label.position.set(0, 2.55, 0);
+      const toPlayer = Math.atan2(this.city.spawn.x - interior.entry.x, this.city.spawn.z - interior.entry.z);
+      label.rotation.y = toPlayer;
+      group.add(label);
+
+      this.scene.add(group);
+      this.worldInteriorMarkers.push({ group, ring, interior });
+    }
+  }
+
+  updateInteriorMarkers() {
+    for (const marker of this.worldInteriorMarkers) {
+      const pulse = 1 + Math.sin(this.elapsed * 2.4 + marker.interior.entry.z * 0.02) * 0.07;
+      marker.ring.scale.setScalar(pulse);
+      marker.ring.material.opacity = 0.52 + Math.sin(this.elapsed * 2.4) * 0.18;
+    }
+  }
+
   createCombatEffects() {
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(6), 3));
@@ -2027,7 +2266,7 @@ export class Game {
       this.effects?.emitImpact(new THREE.Vector3(target.position.x, target.position.y + 1.15, target.position.z), impulse.clone().negate(), 0xd08072, 7);
       this.damagePedestrian(target, target.userData.health <= 65 ? 90 : 48, 'melee', impulse);
       this.cameraShake = Math.max(this.cameraShake, 0.065);
-      if (this.heat < 1) this.setWanted(1);
+      this.reportCrime(1, target.position, { witnessRange: 38, policeRange: 72, silent: true });
     }
     this.audio.punch(Boolean(target));
   }
@@ -2316,7 +2555,7 @@ export class Game {
     this.cameraShake = Math.max(this.cameraShake, 0.055);
     this.cameraPitch = clamp(this.cameraPitch + 0.015, 0.04, 0.72);
     this.muzzleFlashTimer = weapon.id === 'smg' ? 0.038 : 0.055;
-    if (this.heat < 1) this.setWanted(1);
+    this.reportCrime(1, this.player.position, { witnessRange: 34, policeRange: 72, silent: true });
 
     for (const npc of this.pedestrians) {
       if (!npc.visible || npc.userData.dead || npc.userData.removed) continue;
@@ -2381,7 +2620,13 @@ export class Game {
       'race-place', 'race-button', 'time-button', 'weather-button', 'weapon-button', 'quality-status',
       'wardrobe-button', 'wardrobe-menu-button', 'wardrobe-screen', 'wardrobe-close', 'wardrobe-grid',
       'wardrobe-count', 'wardrobe-name', 'wardrobe-copy', 'wardrobe-set', 'wardrobe-style', 'wardrobe-swatches',
-      'wardrobe-status',
+      'wardrobe-status', 'wardrobe-slots', 'wardrobe-slot-label', 'wardrobe-preview-image', 'wardrobe-preview-badge',
+      'wardrobe-summary', 'wardrobe-randomize', 'wardrobe-undo', 'wardrobe-save-preset',
+      'map-button', 'map-menu-button', 'world-map-screen', 'world-map-close', 'world-map-canvas',
+      'world-map-filters', 'world-map-waypoint', 'world-map-waypoint-copy', 'world-map-clear',
+      'world-map-objective', 'world-map-pois', 'setting-subtitles', 'setting-shake', 'setting-motion', 'setting-text',
+      'interior-screen', 'interior-title', 'interior-kicker', 'interior-description', 'interior-hours',
+      'interior-actions', 'interior-status', 'interior-exit',
     ];
     ids.forEach((id) => {
       this.ui[id] = document.getElementById(id);
@@ -2398,7 +2643,9 @@ export class Game {
     this.ui['new-game-button'].addEventListener('click', () => this.handleNewGameRequest());
     this.ui['resume-button'].addEventListener('click', () => this.setPaused(false));
     this.ui['quality-button'].addEventListener('click', () => this.toggleQuality());
-    this.ui['map-toggle'].addEventListener('click', () => this.toggleMapSize());
+    this.ui['map-toggle'].addEventListener('click', () => this.toggleWorldMap());
+    this.ui['map-button'].addEventListener('click', () => this.toggleWorldMap());
+    this.ui['map-menu-button'].addEventListener('click', () => this.toggleWorldMap(true));
     this.ui['time-button'].addEventListener('click', () => this.environment.cycleTimePreset());
     this.ui['weather-button'].addEventListener('click', () => this.environment.cycleWeather());
     this.ui['weapon-button'].addEventListener('click', () => this.cycleWeapon());
@@ -2423,17 +2670,49 @@ export class Game {
     this.ui['wardrobe-button'].addEventListener('click', () => this.toggleWardrobe());
     this.ui['wardrobe-menu-button'].addEventListener('click', () => this.toggleWardrobe(true));
     this.ui['wardrobe-close'].addEventListener('click', () => this.toggleWardrobe(false));
+    this.ui['wardrobe-slots'].addEventListener('click', (event) => {
+      const slot = event.target.closest?.('[data-wardrobe-slot]');
+      if (!slot) return;
+      this.wardrobeSlot = slot.dataset.wardrobeSlot;
+      this.renderWardrobe();
+    });
     this.ui['wardrobe-grid'].addEventListener('click', (event) => {
-      const card = event.target.closest?.('[data-outfit]');
-      if (card) this.applyPlayerOutfit(card.dataset.outfit);
+      const card = event.target.closest?.('[data-wardrobe-item]');
+      if (card) this.applyWardrobeItem(this.wardrobeSlot, card.dataset.wardrobeItem);
     });
     this.ui['wardrobe-swatches'].addEventListener('click', (event) => {
       const swatch = event.target.closest?.('[data-colorway]');
       if (swatch) this.applyPlayerColorway(swatch.dataset.colorway);
     });
+    this.ui['wardrobe-randomize'].addEventListener('click', () => this.randomizeWardrobe());
+    this.ui['wardrobe-undo'].addEventListener('click', () => this.undoWardrobe());
+    this.ui['wardrobe-save-preset'].addEventListener('click', () => this.saveWardrobePreset());
+    this.ui['world-map-close'].addEventListener('click', () => this.toggleWorldMap(false));
+    this.ui['world-map-clear'].addEventListener('click', () => this.setWaypoint(null));
+    this.ui['world-map-objective'].addEventListener('click', () => this.focusMapObjective());
+    this.ui['world-map-filters'].addEventListener('click', (event) => {
+      const button = event.target.closest?.('[data-map-filter]');
+      if (!button) return;
+      this.mapFilter = button.dataset.mapFilter;
+      this.renderWorldMap();
+    });
+    this.ui['world-map-canvas'].addEventListener('click', (event) => this.handleMapClick(event));
+    this.ui['world-map-pois'].addEventListener('click', (event) => {
+      const button = event.target.closest?.('[data-map-interior]');
+      const interior = button ? INTERIOR_BY_ID.get(button.dataset.mapInterior) : null;
+      if (interior) this.setWaypoint({ x: interior.entry.x, z: interior.entry.z });
+    });
+    this.ui['setting-subtitles'].addEventListener('click', () => this.toggleUxSetting('subtitles'));
+    this.ui['setting-shake'].addEventListener('click', () => this.toggleUxSetting('cameraShake'));
+    this.ui['setting-motion'].addEventListener('click', () => this.toggleUxSetting('motion'));
+    this.ui['setting-text'].addEventListener('click', () => this.cycleTextScale());
     document.getElementById('pose-button')?.addEventListener('click', () => this.togglePoseStudio());
     this.ui['sound-button'].addEventListener('click', () => this.toggleMute());
+    this.mapCtx = this.ui['world-map-canvas']?.getContext('2d') ?? null;
+    this.interiorSystem = new InteriorSystem(this);
+    this.interiorSystem.bindUI();
     this.renderWardrobe();
+    this.updateUxSettingsUi();
     this.updateQualityButton();
     this.updateHapticsButton();
     this.environment.updateHud(true);
@@ -2449,22 +2728,110 @@ export class Game {
     node.classList.toggle('error', error);
   }
 
+  wardrobeItem(slot, id) {
+    if (slot === 'outer') return getOuterLayer(id);
+    if (slot === 'accessory') return getAccessory(id);
+    return getPlayerOutfit(id);
+  }
+
+  wardrobeItemLabel(slot, id) {
+    const item = this.wardrobeItem(slot, id);
+    return item?.label ?? item?.name ?? id;
+  }
+
+  wardrobeUnlockKey(slot, id) {
+    return `${slot}:${id}`;
+  }
+
+  wardrobeLockState(slot, id) {
+    const item = this.wardrobeItem(slot, id);
+    if (!item) return { locked: true, reason: 'missing' };
+    if (slot !== 'outer' && slot !== 'accessory') return { locked: false, item };
+    const unlocked = !item.price || this.wardrobeUnlocks.has(this.wardrobeUnlockKey(slot, id));
+    return {
+      locked: !unlocked,
+      item,
+      price: item.price ?? 0,
+      requiredLevel: item.unlockLevel ?? 1,
+      levelMet: this.career.level >= (item.unlockLevel ?? 1),
+    };
+  }
+
+  persistWardrobeUnlocks() {
+    this.writeJsonSetting(WARDROBE_UNLOCK_STORAGE_KEY, [...this.wardrobeUnlocks]);
+  }
+
+  tryUnlockWardrobeItem(slot, id) {
+    const state = this.wardrobeLockState(slot, id);
+    if (!state.locked) return true;
+    const now = performance.now();
+    const key = this.wardrobeUnlockKey(slot, id);
+    if (!this.wardrobePendingUnlock || this.wardrobePendingUnlock.key !== key || now > this.wardrobePendingUnlock.expires) {
+      this.wardrobePendingUnlock = { key, expires: now + 4200 };
+      this.setWardrobeStatus(`已锁定 · 再次点击解锁（需 LEVEL ${state.requiredLevel} · $${formatMoney(state.price)}）`);
+      return false;
+    }
+    if (!state.levelMet) {
+      this.wardrobePendingUnlock = null;
+      this.setWardrobeStatus(`需要 LEVEL ${state.requiredLevel} 才能解锁`, true);
+      return false;
+    }
+    if (!this.spendCash(state.price)) {
+      this.wardrobePendingUnlock = null;
+      this.setWardrobeStatus('资金不足，无法解锁该服装', true);
+      return false;
+    }
+    this.wardrobeUnlocks.add(key);
+    this.wardrobePendingUnlock = null;
+    this.persistWardrobeUnlocks();
+    this.audio.tone(760, 0.08, 'triangle', 0.03);
+    this.setWardrobeStatus(`${state.item.label ?? state.item.name} 已解锁 · $${formatMoney(state.price)}`);
+    return true;
+  }
+
   renderWardrobe() {
     const grid = this.ui['wardrobe-grid'];
     if (!grid) return;
-    const outfit = getPlayerOutfit(this.playerOutfitId);
-    grid.innerHTML = PLAYER_OUTFITS.map((entry, index) => `
-      <button class="wardrobe-card${entry.id === this.playerOutfitId ? ' selected' : ''}" type="button" data-outfit="${entry.id}" style="--card-accent:${entry.accent}">
-        <img src="${entry.preview}" alt="${entry.label}" loading="lazy" />
-        <span class="wardrobe-card-meta"><b>${entry.name}</b><span>${String(index + 1).padStart(2, '0')}</span></span>
+    const slotDef = WARDROBE_SLOTS.find((slot) => slot.id === this.wardrobeSlot) ?? WARDROBE_SLOTS[0];
+    const items = wardrobeItemsForSlot(slotDef.id);
+    const selectedId = this.playerAppearance[slotDef.id];
+    this.ui['wardrobe-slots'].innerHTML = WARDROBE_SLOTS.map((slot) => `
+      <button class="wardrobe-slot${slot.id === slotDef.id ? ' active' : ''}" type="button" data-wardrobe-slot="${slot.id}">
+        <span>${slot.kicker}</span><b>${slot.label}</b><em>${this.wardrobeItemLabel(slot.id, this.playerAppearance[slot.id])}</em>
       </button>
     `).join('');
-    this.ui['wardrobe-count'].textContent = `${String(PLAYER_OUTFITS.length).padStart(2, '0')} LOOKS`;
-    this.ui['wardrobe-name'].textContent = outfit.name;
-    this.ui['wardrobe-copy'].textContent = outfit.description;
-    const index = PLAYER_OUTFITS.findIndex((entry) => entry.id === outfit.id);
-    this.ui['wardrobe-set'].textContent = `${String(index + 1).padStart(2, '0')} / ${String(PLAYER_OUTFITS.length).padStart(2, '0')}`;
-    this.ui['wardrobe-style'].textContent = outfit.name;
+    grid.innerHTML = items.map((item, index) => {
+      const selected = item.id === selectedId;
+      const lock = this.wardrobeLockState(slotDef.id, item.id);
+      const source = item.preview ? item : (item.sourceOutfitId ? getPlayerOutfit(item.sourceOutfitId) : getPlayerOutfit(this.playerAppearance.top));
+      const accent = item.accent ?? item.tint ?? '#ff4f87';
+      const accentCss = typeof accent === 'number' ? `#${accent.toString(16).padStart(6, '0')}` : accent;
+      const preview = source?.preview
+        ? `<img src="${source.preview}" alt="${item.label ?? item.name}" loading="lazy" />`
+        : '<div class="wardrobe-item-glyph"><i></i></div>';
+      return `
+        <button class="wardrobe-card${selected ? ' selected' : ''}${lock.locked ? ' locked' : ''}" type="button" data-wardrobe-item="${item.id}" data-outfit="${item.id}" data-slot="${slotDef.id}" style="--card-accent:${accentCss}">
+          ${preview}
+          ${lock.locked ? `<span class="wardrobe-lock-badge">LV ${lock.requiredLevel} · $${formatMoney(lock.price)}</span>` : ''}
+          <span class="wardrobe-card-meta"><b>${item.name ?? item.label}</b><span>${lock.locked ? 'LOCKED' : String(index + 1).padStart(2, '0')}</span></span>
+        </button>
+      `;
+    }).join('');
+    const selected = this.wardrobeItem(slotDef.id, selectedId);
+    const previewItem = slotDef.id === 'head' || slotDef.id === 'top' || slotDef.id === 'bottom' || slotDef.id === 'shoes'
+      ? getPlayerOutfit(selectedId)
+      : (selected?.sourceOutfitId ? getPlayerOutfit(selected.sourceOutfitId) : getPlayerOutfit(this.playerAppearance.top));
+    this.ui['wardrobe-count'].textContent = `${String(items.length).padStart(2, '0')} ITEMS`;
+    this.ui['wardrobe-slot-label'].textContent = `${slotDef.kicker} SELECT`;
+    this.ui['wardrobe-name'].textContent = selected?.name ?? selected?.label ?? selectedId;
+    this.ui['wardrobe-copy'].textContent = selected?.description ?? slotDef.description;
+    this.ui['wardrobe-set'].textContent = slotDef.kicker;
+    this.ui['wardrobe-style'].textContent = selected?.name ?? selected?.label ?? 'MIXED';
+    this.ui['wardrobe-preview-image'].src = previewItem?.preview ?? getPlayerOutfit(this.playerAppearance.top).preview;
+    this.ui['wardrobe-preview-badge'].textContent = `MIXED LOOK · ${appearanceFingerprint(this.playerAppearance, this.playerColorwayId).split('::')[0].split('|').length} SLOTS`;
+    this.ui['wardrobe-summary'].innerHTML = WARDROBE_SLOTS.map((slot) => `
+      <span><em>${slot.kicker}</em><b>${this.wardrobeItemLabel(slot.id, this.playerAppearance[slot.id])}</b></span>
+    `).join('');
     const swatches = this.ui['wardrobe-swatches'];
     swatches.innerHTML = PLAYER_COLORWAYS.map((colorway) => `
       <button class="wardrobe-swatch${colorway.id === this.playerColorwayId ? ' selected' : ''}" type="button" data-colorway="${colorway.id}" aria-label="${colorway.label}" title="${colorway.label}" style="--swatch:#${colorway.tint.toString(16).padStart(6, '0')}"></button>
@@ -2476,7 +2843,7 @@ export class Game {
     const previous = this.player;
     const next = createDetailedCharacter({
       ...PLAYER_CHARACTER_OPTIONS,
-      outfitId: this.playerOutfitId,
+      appearance: this.playerAppearance,
       colorwayId: this.playerColorwayId,
     });
     if (next.userData.rig?.type !== 'gltf') return false;
@@ -2487,6 +2854,7 @@ export class Game {
     this.scene.add(next);
     releaseBlobShadows(previous);
     this.scene.remove(previous);
+    disposeCharacterGeometry(previous);
     this.player = next;
     if (this.weapon.equipped) {
       const rig = this.player.userData.rig;
@@ -2496,39 +2864,146 @@ export class Game {
     return true;
   }
 
-  async applyPlayerOutfit(outfitId) {
+  persistAppearance(checkpoint = 'appearance') {
+    this.playerOutfitId = this.playerAppearance.top;
+    this.writeJsonSetting(PLAYER_APPEARANCE_STORAGE_KEY, this.playerAppearance);
+    this.writeSetting(PLAYER_OUTFIT_STORAGE_KEY, this.playerAppearance.top);
+    this.writeSetting(PLAYER_COLORWAY_STORAGE_KEY, this.playerColorwayId);
+    this.persistWardrobeUnlocks();
+    this.scheduleSave(checkpoint, 120);
+  }
+
+  async applyWardrobeItem(slot, itemId) {
     if (this.wardrobeBusy) return;
-    const outfit = getPlayerOutfit(outfitId);
+    const item = this.wardrobeItem(slot, itemId);
+    if (!item) return;
+    const lock = this.wardrobeLockState(slot, itemId);
+    if (lock.locked && !this.tryUnlockWardrobeItem(slot, itemId)) return;
+    if (this.playerAppearance[slot] === itemId) return;
+    const sourceId = slot === 'top' || slot === 'head' || slot === 'bottom' || slot === 'shoes'
+      ? itemId
+      : item.sourceOutfitId;
     this.wardrobeBusy = true;
-    const card = this.ui['wardrobe-grid']?.querySelector(`[data-outfit="${outfit.id}"]`);
-    card?.classList.add('loading');
-    this.setWardrobeStatus(`正在载入 ${outfit.name}…`);
-    const source = await loadPlayerOutfit(outfit.id).catch(() => null);
-    if (!source) {
-      card?.classList.remove('loading');
-      this.wardrobeBusy = false;
-      this.setWardrobeStatus('服装载入失败，请检查网络后重试。', true);
-      return;
-    }
-    this.playerOutfitId = outfit.id;
-    this.writeSetting(PLAYER_OUTFIT_STORAGE_KEY, outfit.id);
+    this.setWardrobeStatus(`正在组合 ${item.label ?? item.name}…`);
+    if (sourceId) await loadPlayerOutfit(sourceId).catch(() => null);
+    this.playerAppearancePrevious = { ...this.playerAppearance };
+    this.playerAppearance = normalizeAppearance({ ...this.playerAppearance, [slot]: itemId });
     const applied = this.rebuildPlayerAppearance();
     this.wardrobeBusy = false;
+    this.persistAppearance('wardrobe-item');
     this.renderWardrobe();
-    this.setWardrobeStatus(applied ? `${outfit.name} 已装备 · 自动保存` : '造型已保存，进入城市后生效');
-    this.audio.tone(520, 0.08, 'triangle', 0.025);
-    this.scheduleSave('outfit', 120);
+    this.setWardrobeStatus(applied ? `${item.label ?? item.name} 已装备 · 服装组合已保存` : '服装组合已保存');
+    this.audio.tone(520, 0.07, 'triangle', 0.022);
+  }
+
+  async applyPlayerOutfit(outfitId) {
+    const outfit = getPlayerOutfit(outfitId);
+    if (!outfit) return;
+    this.playerAppearancePrevious = { ...this.playerAppearance };
+    this.playerAppearance = normalizeAppearance({
+      head: outfit.id,
+      top: outfit.id,
+      outer: this.playerAppearance.outer,
+      bottom: outfit.id,
+      shoes: outfit.id,
+      accessory: this.playerAppearance.accessory,
+    });
+    const applied = this.rebuildPlayerAppearance();
+    this.wardrobeSlot = 'top';
+    this.persistAppearance('wardrobe-look');
+    this.renderWardrobe();
+    this.setWardrobeStatus(applied ? `${outfit.name} 四部位已同步 · 自动保存` : '造型已保存');
   }
 
   applyPlayerColorway(colorwayId) {
     const colorway = PLAYER_COLORWAYS.find((entry) => entry.id === colorwayId) ?? PLAYER_COLORWAYS[0];
     if (colorway.id === this.playerColorwayId) return;
     this.playerColorwayId = colorway.id;
-    this.writeSetting(PLAYER_COLORWAY_STORAGE_KEY, colorway.id);
     const applied = this.rebuildPlayerAppearance();
+    this.persistAppearance('wardrobe-colorway');
     this.renderWardrobe();
     this.setWardrobeStatus(applied ? `${colorway.label} 已应用 · 自动保存` : '配色已保存');
     this.audio.tone(430, 0.06, 'triangle', 0.02);
+  }
+
+  randomizeWardrobe() {
+    this.playerAppearancePrevious = { ...this.playerAppearance };
+    const pick = (items) => items[Math.floor(Math.random() * items.length)];
+    this.playerAppearance = normalizeAppearance({
+      head: pick(wardrobeItemsForSlot('head')).id,
+      top: pick(wardrobeItemsForSlot('top')).id,
+      outer: pick(wardrobeItemsForSlot('outer')).id,
+      bottom: pick(wardrobeItemsForSlot('bottom')).id,
+      shoes: pick(wardrobeItemsForSlot('shoes')).id,
+      accessory: pick(wardrobeItemsForSlot('accessory')).id,
+    });
+    this.rebuildPlayerAppearance();
+    this.persistAppearance('wardrobe-random');
+    this.renderWardrobe();
+    this.setWardrobeStatus('随机搭配已应用 · 可点“恢复上次”撤销');
+  }
+
+  undoWardrobe() {
+    if (!this.playerAppearancePrevious) return;
+    const previous = { ...this.playerAppearance };
+    this.playerAppearance = normalizeAppearance(this.playerAppearancePrevious);
+    this.playerAppearancePrevious = previous;
+    this.rebuildPlayerAppearance();
+    this.persistAppearance('wardrobe-undo');
+    this.renderWardrobe();
+    this.setWardrobeStatus('已恢复上一次服装组合');
+  }
+
+  saveWardrobePreset() {
+    const preset = {
+      id: `look-${Date.now()}`,
+      name: `LOOK ${String(this.playerPresets.length + 1).padStart(2, '0')}`,
+      appearance: { ...this.playerAppearance },
+      colorway: this.playerColorwayId,
+    };
+    this.playerPresets = [preset, ...this.playerPresets].slice(0, 5);
+    this.writeJsonSetting(PLAYER_PRESETS_STORAGE_KEY, this.playerPresets);
+    this.setWardrobeStatus(`已保存方案 ${preset.name} · 当前共 ${this.playerPresets.length}/5 套`);
+  }
+
+  toggleUxSetting(key) {
+    this.uxSettings[key] = !this.uxSettings[key];
+    if (key === 'subtitles' && !this.uxSettings.subtitles) this.ui.subtitle.classList.remove('visible');
+    this.writeJsonSetting(UX_STORAGE_KEY, this.uxSettings);
+    this.updateUxSettingsUi();
+  }
+
+  cycleTextScale() {
+    const scales = [1, 1.1, 1.2];
+    const index = Math.max(0, scales.indexOf(Number(this.uxSettings.textScale)));
+    this.uxSettings.textScale = scales[(index + 1) % scales.length];
+    document.documentElement.style.setProperty('--ui-text-scale', String(this.uxSettings.textScale));
+    this.writeJsonSetting(UX_STORAGE_KEY, this.uxSettings);
+    this.updateUxSettingsUi();
+  }
+
+  updateUxSettingsUi() {
+    const scale = Number(this.uxSettings.textScale) || 1;
+    document.documentElement.style.setProperty('--ui-text-scale', String(scale));
+    const shell = document.getElementById('game-shell');
+    shell?.classList.toggle('text-medium', scale > 1.05 && scale <= 1.15);
+    shell?.classList.toggle('text-large', scale > 1.15);
+    shell?.classList.toggle('motion-off', !this.uxSettings.motion);
+    const bindToggle = (id, label, active, title) => {
+      const button = this.ui[id];
+      if (!button) return;
+      button.textContent = `${label}：${active ? '开启' : '关闭'}`;
+      button.setAttribute('aria-pressed', String(active));
+      button.title = title;
+    };
+    bindToggle('setting-subtitles', '字幕', this.uxSettings.subtitles, '控制任务、室内与广播对白字幕');
+    bindToggle('setting-shake', '镜头震动', this.uxSettings.cameraShake, '关闭后爆炸、枪击和碰撞不再推动镜头');
+    bindToggle('setting-motion', '动态效果', this.uxSettings.motion, '关闭后减弱动态镜头反馈');
+    if (this.ui['setting-text']) {
+      const textLabel = scale > 1.15 ? '大' : scale > 1.05 ? '中' : '标准';
+      this.ui['setting-text'].textContent = `文字大小：${textLabel}`;
+      this.ui['setting-text'].title = '依次切换标准、中、大字号';
+    }
   }
 
   toggleWardrobe(force = null) {
@@ -2537,12 +3012,17 @@ export class Game {
     if (active === this.wardrobeMode) return;
     if (active) {
       if (this.studioMode) this.togglePoseStudio(false);
+      if (this.mapMode) {
+        this.mapMode = false;
+        this.ui['world-map-screen'].hidden = true;
+      }
       if (!this.paused) this.setPaused(true);
       this.wardrobeMode = true;
       this.ui['pause-screen'].hidden = true;
+      if (this.interiorSystem?.activeId) this.ui['interior-screen'].hidden = true;
       this.ui['wardrobe-screen'].hidden = false;
       this.renderWardrobe();
-      this.setWardrobeStatus(`当前造型：${getPlayerOutfit(this.playerOutfitId).label}`);
+      this.setWardrobeStatus(`当前造型：${this.wardrobeItemLabel('top', this.playerAppearance.top)} · 6 部位可组合`);
       this.keys = {};
       this.resetTouchInputs();
       if (!this.isMobile && document.pointerLockElement) document.exitPointerLock();
@@ -2550,6 +3030,11 @@ export class Game {
     }
     this.wardrobeMode = false;
     this.ui['wardrobe-screen'].hidden = true;
+    if (this.interiorSystem?.activeId) {
+      this.ui['interior-screen'].hidden = false;
+      this.interiorSystem.setStatus('换装完成 · 服装组合已保存');
+      return;
+    }
     this.setPaused(false);
   }
 
@@ -2557,9 +3042,22 @@ export class Game {
     window.addEventListener('keydown', (event) => {
       if (!this.started) return;
       if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.code)) event.preventDefault();
+      if (event.code === 'KeyM' && !event.repeat && !this.studioMode) {
+        event.preventDefault();
+        this.toggleWorldMap();
+        return;
+      }
       if (event.code === 'KeyO' && !event.repeat && !this.studioMode) {
         event.preventDefault();
         this.toggleWardrobe();
+        return;
+      }
+      if (this.mapMode) {
+        if (event.code === 'Escape' && !event.repeat) this.toggleWorldMap(false);
+        return;
+      }
+      if (this.interiorSystem?.activeId) {
+        if (event.code === 'Escape' && !event.repeat) this.interiorSystem.leave();
         return;
       }
       if (this.wardrobeMode) {
@@ -2734,6 +3232,8 @@ export class Game {
     this.ui['help-button'].textContent = this.touchMode ? '暂停' : 'H 帮助';
     const poseButton = document.getElementById('pose-button');
     if (poseButton) poseButton.textContent = this.touchMode ? '镜头' : 'P 镜头';
+    const mapButton = document.getElementById('map-button');
+    if (mapButton) mapButton.textContent = this.touchMode ? '地图' : 'M 地图';
     this.ui['sound-button'].textContent = this.audio.muted
       ? (this.touchMode ? '静音' : 'MUTED')
       : (this.touchMode ? '声音' : 'SOUND');
@@ -3168,6 +3668,342 @@ export class Game {
     this.updateActionLabels();
   }
 
+  toggleWorldMap(force = null) {
+    if (!this.started) return;
+    const active = force ?? !this.mapMode;
+    if (active === this.mapMode) return;
+    if (active) {
+      this.mapOpenedFromPause = this.paused && !this.wardrobeMode && !this.interiorSystem?.activeId;
+      if (this.wardrobeMode) this.toggleWardrobe(false);
+      if (!this.paused) this.setPaused(true);
+      this.mapMode = true;
+      this.ui['pause-screen'].hidden = true;
+      if (this.interiorSystem?.activeId) this.ui['interior-screen'].hidden = true;
+      this.ui['world-map-screen'].hidden = false;
+      this.renderWorldMap();
+      this.keys = {};
+      this.resetTouchInputs();
+      if (!this.isMobile && document.pointerLockElement) document.exitPointerLock();
+      return;
+    }
+    this.mapMode = false;
+    this.ui['world-map-screen'].hidden = true;
+    if (this.interiorSystem?.activeId) {
+      this.ui['interior-screen'].hidden = false;
+      return;
+    }
+    if (this.mapOpenedFromPause) {
+      this.ui['pause-screen'].hidden = false;
+      return;
+    }
+    this.setPaused(false);
+  }
+
+  mapViewport() {
+    const canvas = this.ui['world-map-canvas'];
+    if (!canvas) return null;
+    const width = canvas.width;
+    const height = canvas.height;
+    const padding = 34;
+    const bounds = this.city?.bounds ?? this.worldBounds;
+    const worldWidth = Math.max(1, bounds.maxX - bounds.minX);
+    const worldHeight = Math.max(1, bounds.maxZ - bounds.minZ);
+    const scale = Math.min((width - padding * 2) / worldWidth, (height - padding * 2) / worldHeight);
+    const offsetX = (width - worldWidth * scale) * 0.5;
+    const offsetY = (height - worldHeight * scale) * 0.5;
+    const toCanvas = (x, z) => ({
+      x: offsetX + (x - bounds.minX) * scale,
+      y: offsetY + (bounds.maxZ - z) * scale,
+    });
+    const toWorld = (px, py) => ({
+      x: bounds.minX + (px - offsetX) / scale,
+      z: bounds.maxZ - (py - offsetY) / scale,
+    });
+    return { width, height, bounds, scale, offsetX, offsetY, toCanvas, toWorld };
+  }
+
+  visibleInteriors() {
+    if (this.mapFilter === 'interiors') return INTERIORS;
+    if (this.mapFilter === 'services') return INTERIORS.filter((interior) => interior.id !== 'club');
+    return INTERIORS;
+  }
+
+  renderWorldMap() {
+    const canvas = this.ui['world-map-canvas'];
+    const ctx = this.mapCtx;
+    const view = this.mapViewport();
+    if (!canvas || !ctx || !view) return;
+    const { width, height, bounds, toCanvas } = view;
+    ctx.clearRect(0, 0, width, height);
+    ctx.fillStyle = '#090e16';
+    ctx.fillRect(0, 0, width, height);
+
+    const water = toCanvas(this.waterEdgeX, bounds.maxZ);
+    const waterWidth = Math.max(0, width - water.x);
+    const waterGradient = ctx.createLinearGradient(water.x, 0, width, 0);
+    waterGradient.addColorStop(0, '#163945');
+    waterGradient.addColorStop(1, '#0b2434');
+    ctx.fillStyle = waterGradient;
+    ctx.fillRect(water.x, 0, waterWidth, height);
+    if (waterWidth > 20) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(water.x, 0, waterWidth, height);
+      ctx.clip();
+      ctx.strokeStyle = 'rgba(123,215,221,.08)';
+      ctx.lineWidth = 1;
+      for (let x = water.x - height; x < width + height; x += 34) {
+        ctx.beginPath();
+        ctx.moveTo(x, height);
+        ctx.lineTo(x + height * 0.42, 0);
+        ctx.stroke();
+      }
+      ctx.fillStyle = 'rgba(182,232,233,.18)';
+      ctx.font = '800 34px Arial Narrow, sans-serif';
+      ctx.letterSpacing = '8px';
+      ctx.save();
+      ctx.translate(water.x + Math.max(34, waterWidth * 0.5), height * 0.51);
+      ctx.rotate(-Math.PI / 2);
+      ctx.fillText('ATLANTIC OCEAN', 0, 0);
+      ctx.restore();
+      ctx.restore();
+    }
+    ctx.strokeStyle = 'rgba(98,232,207,.38)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(water.x, 0);
+    ctx.lineTo(water.x, height);
+    ctx.stroke();
+
+    for (const block of this.city.mapBlocks ?? []) {
+      const a = toCanvas(block.minX, block.maxZ);
+      const b = toCanvas(block.maxX, block.minZ);
+      const w = Math.max(1, b.x - a.x);
+      const h = Math.max(1, b.y - a.y);
+      ctx.fillStyle = block.park ? '#31563f' : block.landmark ? '#56313d' : block.height > 40 ? '#333945' : '#29313c';
+      ctx.fillRect(a.x, a.y, w, h);
+      ctx.strokeStyle = 'rgba(255,255,255,.045)';
+      ctx.strokeRect(a.x + .5, a.y + .5, Math.max(.5, w - 1), Math.max(.5, h - 1));
+    }
+
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (const segment of this.city.mapRoadSegments ?? []) {
+      const a = toCanvas(segment.a[0], segment.a[1]);
+      const b = toCanvas(segment.b[0], segment.b[1]);
+      ctx.strokeStyle = '#121820';
+      ctx.lineWidth = Math.max(1.2, segment.w * view.scale * .96);
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+      ctx.strokeStyle = '#8d8579';
+      ctx.lineWidth = Math.max(.75, segment.w * view.scale * .58);
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+    }
+
+    if (this.routePoints.length > 1) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(98,232,207,.82)';
+      ctx.lineWidth = 3;
+      ctx.shadowColor = 'rgba(98,232,207,.58)';
+      ctx.shadowBlur = 10;
+      ctx.setLineDash([9, 7]);
+      ctx.lineDashOffset = -this.elapsed * 8;
+      ctx.beginPath();
+      this.routePoints.forEach((point, index) => {
+        const p = toCanvas(point.x, point.z);
+        if (index === 0) ctx.moveTo(p.x, p.y);
+        else ctx.lineTo(p.x, p.y);
+      });
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    if (this.heat > 0 && this.policePhase === 'search') {
+      const search = toCanvas(this.policeSearchCenter.x, this.policeSearchCenter.z);
+      ctx.fillStyle = 'rgba(255,79,135,.1)';
+      ctx.strokeStyle = 'rgba(255,79,135,.55)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(search.x, search.y, this.policeSearchRadius * view.scale, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    for (const interior of this.visibleInteriors()) {
+      const point = toCanvas(interior.entry.x, interior.entry.z);
+      ctx.save();
+      ctx.translate(point.x, point.y);
+      ctx.fillStyle = interior.accent;
+      ctx.shadowColor = interior.accent;
+      ctx.shadowBlur = 12;
+      ctx.beginPath();
+      ctx.arc(0, 0, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      ctx.fillStyle = 'rgba(255,245,232,.76)';
+      ctx.font = '700 11px SFMono-Regular, monospace';
+      ctx.fillText(interior.label, point.x + 9, point.y + 3);
+    }
+
+    if (this.objectiveTarget) {
+      const point = toCanvas(this.objectiveTarget.x, this.objectiveTarget.z);
+      ctx.fillStyle = '#ffc85a';
+      ctx.strokeStyle = 'rgba(255,200,90,.45)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(point.x, point.y, 11, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.save();
+      ctx.translate(point.x, point.y);
+      ctx.rotate(Math.PI / 4);
+      ctx.fillRect(-5, -5, 10, 10);
+      ctx.restore();
+    }
+
+    if (this.waypointTarget) {
+      const point = toCanvas(this.waypointTarget.x, this.waypointTarget.z);
+      ctx.strokeStyle = '#62e8cf';
+      ctx.fillStyle = 'rgba(98,232,207,.16)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(point.x, point.y, 10, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#62e8cf';
+      ctx.font = '700 11px SFMono-Regular, monospace';
+      ctx.fillText('WAYPOINT', point.x + 13, point.y + 4);
+    }
+
+    const cityCenter = toCanvas((bounds.minX + bounds.maxX) * 0.5, bounds.maxZ - 185);
+    ctx.save();
+    ctx.fillStyle = 'rgba(255,245,232,.09)';
+    ctx.font = '900 54px Arial Narrow, sans-serif';
+    ctx.letterSpacing = '10px';
+    ctx.fillText('SOUTH BEACH', cityCenter.x - 190, cityCenter.y);
+    ctx.restore();
+
+    const player = this.mode === 'vehicle' && this.playerCar ? this.playerCar.position : this.player.position;
+    const playerPoint = toCanvas(player.x, player.z);
+    const yaw = this.mode === 'vehicle' && this.playerCar ? this.playerCar.rotation.y : this.player.rotation.y;
+    ctx.save();
+    ctx.translate(playerPoint.x, playerPoint.y);
+    ctx.rotate(-yaw);
+    ctx.fillStyle = '#fff5e8';
+    ctx.shadowColor = 'rgba(255,255,255,.65)';
+    ctx.shadowBlur = 12;
+    ctx.beginPath();
+    ctx.moveTo(0, -10);
+    ctx.lineTo(7, 8);
+    ctx.lineTo(0, 4);
+    ctx.lineTo(-7, 8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    ctx.letterSpacing = '0px';
+    ctx.strokeStyle = 'rgba(255,245,232,.52)';
+    ctx.fillStyle = 'rgba(255,245,232,.72)';
+    ctx.lineWidth = 1.5;
+    const compassX = width - 62;
+    const compassY = 62;
+    ctx.beginPath();
+    ctx.arc(compassX, compassY, 24, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(compassX, compassY - 16);
+    ctx.lineTo(compassX + 6, compassY + 9);
+    ctx.lineTo(compassX, compassY + 4);
+    ctx.lineTo(compassX - 6, compassY + 9);
+    ctx.closePath();
+    ctx.fill();
+    ctx.font = '700 11px SFMono-Regular, monospace';
+    ctx.fillText('N', compassX - 4, compassY - 30);
+
+    const scaleMeters = 500;
+    const scalePixels = scaleMeters * view.scale;
+    const scaleX = width - scalePixels - 34;
+    const scaleY = height - 34;
+    ctx.strokeStyle = 'rgba(255,245,232,.5)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(scaleX, scaleY);
+    ctx.lineTo(scaleX + scalePixels, scaleY);
+    ctx.moveTo(scaleX, scaleY - 5);
+    ctx.lineTo(scaleX, scaleY + 5);
+    ctx.moveTo(scaleX + scalePixels, scaleY - 5);
+    ctx.lineTo(scaleX + scalePixels, scaleY + 5);
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(255,245,232,.58)';
+    ctx.font = '700 11px SFMono-Regular, monospace';
+    ctx.fillText('500 M', scaleX + scalePixels * 0.5 - 22, scaleY - 10);
+    ctx.restore();
+
+    this.renderWorldMapAside(player);
+  }
+
+  renderWorldMapAside(player) {
+    const waypoint = this.waypointTarget;
+    if (waypoint) {
+      const distance = Math.hypot(player.x - waypoint.x, player.z - waypoint.z);
+      this.ui['world-map-waypoint'].textContent = `${Math.round(distance)} M`;
+      this.ui['world-map-waypoint-copy'].textContent = `导航点 ${waypoint.x.toFixed(1)}, ${waypoint.z.toFixed(1)} · 小地图会持续显示路线。`;
+    } else {
+      this.ui['world-map-waypoint'].textContent = '未设置';
+      this.ui['world-map-waypoint-copy'].textContent = '点击地图任意位置设置导航点。';
+    }
+    const pois = this.visibleInteriors().map((interior) => ({
+      ...interior,
+      distance: Math.hypot(player.x - interior.entry.x, player.z - interior.entry.z),
+    })).sort((a, b) => a.distance - b.distance);
+    this.ui['world-map-pois'].innerHTML = pois.map((poi) => `
+      <button type="button" class="world-map-poi" data-map-interior="${poi.id}">
+        <span>${poi.label} · ${poi.name}</span><small>${Math.round(poi.distance)} M</small>
+      </button>
+    `).join('') || '<p>当前筛选没有地点。</p>';
+    this.ui['world-map-filters'].querySelectorAll('[data-map-filter]').forEach((button) => {
+      button.classList.toggle('active', button.dataset.mapFilter === this.mapFilter);
+    });
+  }
+
+  handleMapClick(event) {
+    const canvas = this.ui['world-map-canvas'];
+    const view = this.mapViewport();
+    if (!canvas || !view) return;
+    const rect = canvas.getBoundingClientRect();
+    const x = (event.clientX - rect.left) * (canvas.width / rect.width);
+    const y = (event.clientY - rect.top) * (canvas.height / rect.height);
+    const point = view.toWorld(x, y);
+    point.x = clamp(point.x, this.worldBounds.minX, this.waterEdgeX - 2);
+    point.z = clamp(point.z, this.worldBounds.minZ, this.worldBounds.maxZ);
+    this.setWaypoint(point);
+  }
+
+  setWaypoint(point) {
+    this.waypointTarget = point ? { x: point.x, z: point.z } : null;
+    if (point) this.writeJsonSetting(WAYPOINT_STORAGE_KEY, this.waypointTarget);
+    else {
+      try { window.localStorage.removeItem(WAYPOINT_STORAGE_KEY); } catch { /* optional */ }
+    }
+    this.routeKey = '';
+    this.updateNavigationRoute(true);
+    this.renderWorldMap();
+    if (point) this.toast(`导航点已设置 · <b>${Math.round(Math.hypot((this.mode === 'vehicle' && this.playerCar ? this.playerCar.position.x : this.player.position.x) - point.x, (this.mode === 'vehicle' && this.playerCar ? this.playerCar.position.z : this.player.position.z) - point.z))} M</b>`);
+  }
+
+  focusMapObjective() {
+    if (!this.objectiveTarget) {
+      this.toast('当前没有可定位的任务目标');
+      return;
+    }
+    this.setWaypoint({ x: this.objectiveTarget.x, z: this.objectiveTarget.z });
+  }
+
   toggleMapSize() {
     const wrap = document.getElementById('map-wrap');
     const button = this.ui['map-toggle'];
@@ -3300,6 +4136,11 @@ export class Game {
     if (!this.started || this.paused || this.carjackState) return;
     if (this.mode === 'vehicle') {
       this.exitVehicle();
+      return;
+    }
+    const nearbyInterior = this.interiorSystem?.findNearby(this.player.position);
+    if (nearbyInterior) {
+      this.interiorSystem.enter(nearbyInterior.id);
       return;
     }
 
@@ -3649,16 +4490,72 @@ export class Game {
     this.toast(this.cameraMode === 'cockpit' ? '车内视角开启 · V 返回追尾视角' : '追尾视角开启');
   }
 
+  hasCrimeWitness(position, range = 34) {
+    const origin = position ?? this.player.position;
+    const rangeSq = range * range;
+    for (const npc of this.pedestrians) {
+      if (!npc.visible || npc.userData.dead || npc.userData.removed) continue;
+      const dx = npc.position.x - origin.x;
+      const dz = npc.position.z - origin.z;
+      if (dx * dx + dz * dz <= rangeSq) return true;
+    }
+    return false;
+  }
+
+  hasPoliceNearby(position, range = 65) {
+    const origin = position ?? this.player.position;
+    return this.policeCars.some((car) => car.visible && car.position.distanceTo(origin) <= range);
+  }
+
+  reportCrime(severity = 1, position = null, options = {}) {
+    const origin = position ?? this.player.position;
+    const witnessed = options.force || this.hasCrimeWitness(origin, options.witnessRange ?? 34);
+    const policeNearby = this.hasPoliceNearby(origin, options.policeRange ?? 65);
+    if (!witnessed && !policeNearby && this.heat <= 0) return false;
+    const next = Math.min(5, Math.max(this.heat, severity));
+    this.setWanted(next);
+    if (!options.silent) {
+      this.toast(witnessed ? `犯罪已被目击 · <b>HEAT ${Math.ceil(next)}</b>` : `警方收到报告 · <b>HEAT ${Math.ceil(next)}</b>`);
+    }
+    return true;
+  }
+
+  isPlayerSpottedByPolice() {
+    if (this.heat <= 0 || !this.policeActive) return false;
+    const target = this.mode === 'vehicle' && this.playerCar ? this.playerCar.position : this.player.position;
+    for (const car of this.policeCars) {
+      const data = car.userData.vehicle;
+      if (!data?.chasing || !car.visible) continue;
+      const distance = car.position.distanceTo(target);
+      if (distance > (this.heat >= 4 ? 92 : 76)) continue;
+      const origin = this.temp.v1.set(car.position.x, car.position.y + 1.1, car.position.z);
+      const end = this.temp.v2.set(target.x, target.y + 0.9, target.z);
+      const direction = this.temp.v3.copy(end).sub(origin);
+      const length = direction.length();
+      if (length < 0.01) return true;
+      direction.multiplyScalar(1 / length);
+      if (this.shotObstacleDistance(origin, direction, length + 1) >= length - 1) return true;
+    }
+    return false;
+  }
+
   setWanted(level) {
     const previous = this.heat;
     this.heat = clamp(level, 0, 5);
     this.starElements.forEach((star, index) => star.classList.toggle('on', index < this.heat));
     this.ui.wanted.classList.toggle('active', this.heat > 0);
     if (this.heat > 0) {
+      const target = this.mode === 'vehicle' && this.playerCar ? this.playerCar.position : this.player.position;
+      this.policePhase = 'pursuit';
+      this.policeSearchTimer = 0;
+      this.policeSearchDuration = 0;
+      this.policeSearchRadius = 50 + this.heat * 12;
+      this.policeLastKnown.copy(target);
+      this.policeSearchCenter.copy(target);
       this.heatTimer = 42 + this.heat * 12;
       if (previous === 0) {
         this.policeActive = false;
-        this.policeRespondAt = this.elapsed + 4.5;
+        this.policeRespondAt = this.elapsed + Math.max(2.8, 6.2 - this.heat * 0.55);
         this.audio.setHeat(0);
       } else if (this.policeActive) {
         this.refreshPoliceResponse();
@@ -3669,6 +4566,9 @@ export class Game {
       if (this.heat < 3) this.clearPoliceRoadblock();
     } else {
       this.heatTimer = 0;
+      this.policePhase = 'clear';
+      this.policeSearchTimer = 0;
+      this.policeSearchDuration = 0;
       this.clearPoliceResponse();
     }
     this.updateWantedHud();
@@ -3697,7 +4597,8 @@ export class Game {
     if (!this.policeActive) return;
     const activeCount = this.policeUnitsForHeat();
     this.ensurePoliceUnits(activeCount);
-    const target = this.mode === 'vehicle' && this.playerCar ? this.playerCar.position : this.player.position;
+    const playerTarget = this.mode === 'vehicle' && this.playerCar ? this.playerCar.position : this.player.position;
+    const target = this.policePhase === 'search' ? this.policeSearchCenter : playerTarget;
     const heading = this.mode === 'vehicle' && this.playerCar ? this.playerCar.rotation.y : this.cameraYaw;
     const behindX = target.x - Math.sin(heading) * 92;
     const behindZ = target.z - Math.cos(heading) * 92;
@@ -3756,9 +4657,19 @@ export class Game {
   updateWantedHud() {
     if (!this.ui['wanted-copy']) return;
     const units = this.policeCars.filter((car) => car.userData.vehicle.chasing).length;
-    this.ui['wanted-copy'].textContent = this.heat <= 0
-      ? 'CLEAR'
-      : `${units} UNITS · ${this.roadblockCars.length ? 'ROADBLOCK' : this.heat >= 4 ? 'PURSUIT' : 'PATROL'}`;
+    if (this.heat <= 0) {
+      this.ui['wanted-copy'].textContent = 'CLEAR';
+      this.ui.wanted.dataset.phase = 'clear';
+      return;
+    }
+    this.ui.wanted.dataset.phase = this.policePhase;
+    if (this.policePhase === 'search') {
+      const remaining = Math.max(0, Math.ceil(this.policeSearchDuration - this.policeSearchTimer));
+      this.ui['wanted-copy'].textContent = `SEARCH · ${remaining}s · BREAK SIGHT`;
+    } else {
+      const label = this.roadblockCars.length ? 'ROADBLOCK' : this.heat >= 4 ? 'PURSUIT' : 'PATROL';
+      this.ui['wanted-copy'].textContent = `${label} · ${units} UNITS`;
+    }
   }
 
   spawnPoliceRoadblock() {
@@ -4038,6 +4949,12 @@ export class Game {
     this.updateInteractionPrompt();
     this.updateObjective();
     this.updateMarker(dt);
+    this.updateInteriorMarkers();
+    this.routeAccumulator += dt;
+    if (this.routeAccumulator > 0.55) {
+      this.routeAccumulator = 0;
+      this.updateNavigationRoute();
+    }
 
     this.heatTimer = Math.max(0, this.heatTimer);
     this.meleeCooldown = Math.max(0, this.meleeCooldown - dt);
@@ -5173,7 +6090,7 @@ export class Game {
     stain.userData.worldStain = true;
     this.scene.add(stain);
     npc.userData.stain = stain;
-    this.setWanted(Math.min(5, Math.max(this.heat, vehicleHit ? 1 : 2)));
+    this.reportCrime(vehicleHit ? 1 : 2, npc.position, { witnessRange: vehicleHit ? 48 : 42, policeRange: 85, silent: true });
     this.cameraShake = Math.max(this.cameraShake, vehicleHit ? 0.09 : 0.035);
     this.audio.tone(vehicleHit ? 58 : 86, 0.16, 'sawtooth', 0.04);
     if (this.elapsed - this.lastPedDeathToast > 2.4) {
@@ -5223,9 +6140,10 @@ export class Game {
       if (this.elapsed >= this.policeRespondAt) this.activatePolice();
       else return;
     }
-    const target = this.mode === 'vehicle' && this.playerCar ? this.playerCar.position : this.player.position;
-    if (this.heat >= 3) {
-      if (this.roadblockCars.length && this.roadblockCars.every((car) => car.position.distanceTo(target) > 235)) {
+    const playerTarget = this.mode === 'vehicle' && this.playerCar ? this.playerCar.position : this.player.position;
+    const searching = this.policePhase === 'search';
+    if (this.heat >= 3 && !searching) {
+      if (this.roadblockCars.length && this.roadblockCars.every((car) => car.position.distanceTo(playerTarget) > 235)) {
         this.clearPoliceRoadblock();
       }
       if (!this.roadblockCars.length && this.elapsed >= this.nextRoadblockAt) this.spawnPoliceRoadblock();
@@ -5234,13 +6152,21 @@ export class Game {
     for (const car of this.policeCars) {
       const data = car.userData.vehicle;
       if (!data.chasing) continue;
+      const index = car.userData.policeIndex ?? 0;
+      const searchOffsetX = searching ? Math.cos(this.elapsed * 0.22 + index * 1.7) * (12 + index * 2.5) : 0;
+      const searchOffsetZ = searching ? Math.sin(this.elapsed * 0.22 + index * 1.7) * (12 + index * 2.5) : 0;
+      const target = searching ? {
+        x: this.policeSearchCenter.x + searchOffsetX,
+        z: this.policeSearchCenter.z + searchOffsetZ,
+        y: this.policeSearchCenter.y,
+      } : playerTarget;
       const dx = target.x - car.position.x;
       const dz = target.z - car.position.z;
       const distance = Math.hypot(dx, dz);
-      nearest = Math.min(nearest, distance);
+      nearest = Math.min(nearest, car.position.distanceTo(playerTarget));
       if (distance > 150) {
         car.position.set(
-          clamp(target.x - 35 + (car.userData.policeIndex ?? 0) * 18, this.worldBounds.minX + 10, this.waterEdgeX - 10),
+          clamp(target.x - 35 + index * 18, this.worldBounds.minX + 10, this.waterEdgeX - 10),
           0.16,
           clamp(target.z - 105, this.worldBounds.minZ + 10, this.worldBounds.maxZ - 10),
         );
@@ -5274,23 +6200,23 @@ export class Game {
       }
       car.position.y = this.city.getGroundHeight(car.position.x, car.position.z);
       updateVehicleVisual(car, data.speed, 0, dt);
-      if (distance < 34) this.policeShoot(car, distance);
+      if (!searching && distance < 34) this.policeShoot(car, distance);
     }
     for (const car of this.roadblockCars) {
-      const distance = car.position.distanceTo(target);
-      if (distance < 38) this.policeShoot(car, distance);
+      const distance = car.position.distanceTo(playerTarget);
+      if (!searching && distance < 38) this.policeShoot(car, distance);
     }
 
     if (this.mode === 'foot' && nearest < 4.4) this.bustedTimer += dt;
     else this.bustedTimer = Math.max(0, this.bustedTimer - dt * 1.8);
     if (this.bustedTimer > 2.4) {
       this.bustedTimer = 0;
-      this.respawn('BUSTED');
+      this.arrestPlayer();
     }
   }
 
   policeShoot(car, distance) {
-    if (this.heat < 2 || this.elapsed < (car.userData.nextPoliceShotAt ?? 0)) return;
+    if (this.heat < 2 || this.policePhase !== 'pursuit' || this.elapsed < (car.userData.nextPoliceShotAt ?? 0)) return;
     const data = car.userData.vehicle;
     car.userData.nextPoliceShotAt = this.elapsed + Math.max(0.72, 1.48 - this.heat * 0.1 - (car.userData.roadblock ? 0.18 : 0));
     const target = this.mode === 'vehicle' && this.playerCar ? this.playerCar.position : this.player.position;
@@ -5331,13 +6257,100 @@ export class Game {
 
   updateHeat(dt) {
     if (this.heat <= 0) return;
-    this.heatTimer -= dt;
-    if (this.heatTimer <= 0) {
-      const target = this.mode === 'vehicle' && this.playerCar ? this.playerCar.position : this.player.position;
-      const nearestCop = this.policeCars.reduce((min, car) => Math.min(min, car.position.distanceTo(target)), Infinity);
-      if (nearestCop > 34) this.setWanted(this.heat - 1);
-      this.heatTimer = 32;
+    const player = this.mode === 'vehicle' && this.playerCar ? this.playerCar.position : this.player.position;
+    const spotted = this.isPlayerSpottedByPolice();
+    this.policeSpotted = spotted;
+    if (spotted) {
+      if (this.policePhase !== 'pursuit') {
+        this.policePhase = 'pursuit';
+        this.policeSearchTimer = 0;
+        this.policeSearchDuration = 0;
+        this.policeSearchRadius = 50 + this.heat * 12;
+        this.audio.tone(340, 0.1, 'square', 0.025);
+        this.toast('<b>警方锁定</b> · 立即脱离视野');
+      }
+      this.policeLastKnown.copy(player);
+      this.policeSearchCenter.copy(player);
+      this.heatTimer = 42 + this.heat * 12;
+      this.updateWantedHud();
+      return;
     }
+
+    if (this.policePhase === 'pursuit') {
+      this.policePhase = 'search';
+      this.policeSearchTimer = 0;
+      this.policeSearchDuration = 20 + this.heat * 6;
+      this.policeSearchRadius = 52 + this.heat * 13;
+      this.policeSearchCenter.copy(this.policeLastKnown);
+      this.audio.tone(180, 0.16, 'triangle', 0.02);
+      this.toast('<b>搜索阶段</b> · 离开粉色搜索区并保持隐蔽');
+      this.updateWantedHud();
+      return;
+    }
+
+    if (this.policePhase === 'search') {
+      this.policeSearchTimer += dt;
+      const nearestCop = this.policeCars.reduce((min, car) => Math.min(min, car.position.distanceTo(player)), Infinity);
+      const outsideSearch = player.distanceTo(this.policeSearchCenter) > this.policeSearchRadius;
+      if (this.policeSearchTimer >= this.policeSearchDuration && (outsideSearch || nearestCop > 42)) {
+        const escapedHeat = this.heat;
+        this.setWanted(0);
+        this.cameraShake = Math.max(this.cameraShake, 0.04);
+        this.audio.tone(620, 0.16, 'triangle', 0.03);
+        this.showSubtitle(`<b>EVADED</b> · 已摆脱 ${escapedHeat} 星通缉。`, 3.2);
+        this.toast('<b>成功逃脱</b> · 通缉清除');
+        this.scheduleSave('wanted-evaded', 260);
+      }
+      this.updateWantedHud();
+    }
+  }
+
+  arrestPlayer() {
+    const fine = Math.min(this.cash, 300 + this.heat * 150);
+    this.bustedCount += 1;
+    if (this.race) this.abortStreetRace('', { silent: true });
+    if (this.playerCar) {
+      const car = this.playerCar;
+      car.userData.vehicle.isPlayer = false;
+      car.userData.vehicle.occupied = false;
+      car.userData.vehicle.speed = 0;
+      this.playerCar = null;
+      this.effects?.setPlayerVehicle(null);
+    }
+    this.mode = 'foot';
+    this.player.visible = true;
+    this.player.position.copy(this.city.spawn);
+    this.player.position.y = this.city.getGroundHeight(this.city.spawn.x, this.city.spawn.z);
+    this.player.rotation.y = this.city.spawnYaw;
+    this.cash = Math.max(0, this.cash - fine);
+    this.career.recordSpending(fine);
+    this.health = Math.max(60, Math.min(this.health, 80));
+    this.armor = Math.max(0, this.armor * 0.5);
+    this.vehicleSpeed = 0;
+    this.footSpeed = 0;
+    this.crouching = false;
+    this.setCoverState(false);
+    this.carjackState = null;
+    this.bustedTimer = 0;
+    this.weapon.equipped = false;
+    const rig = this.player.userData.rig;
+    if (rig?.weapon) rig.weapon.group.visible = false;
+    this.ui['weapon-hud'].classList.remove('visible');
+    this.ui.reticle.classList.remove('armed');
+    this.setWanted(0);
+    this.resetMission();
+    this.cameraYaw = this.city.spawnYaw;
+    this.cameraTilt = 0;
+    this.ui['drive-hud'].classList.remove('visible');
+    this.audio.stopRadio();
+    this.ui.wallet.querySelector('b').textContent = `$${formatMoney(this.cash)}`;
+    this.updateWeaponHud();
+    this.updateCareerHud();
+    this.updateHud();
+    this.damageFlash = 0.65;
+    this.showSubtitle(`<b>BUSTED</b> · 罚款 $${formatMoney(fine)} · 生涯与解锁内容保留。`, 4.5);
+    this.toast(`你被逮捕了 · 罚款 <b>$${formatMoney(fine)}</b> · 第 ${this.bustedCount} 次`);
+    this.scheduleSave('busted', 280);
   }
 
   updateInteractionPrompt() {
@@ -5357,6 +6370,14 @@ export class Game {
     this.ui.prompt.classList.remove('busy');
     if (this.mode === 'vehicle') {
       this.ui['prompt-copy'].textContent = '下车';
+      this.ui.prompt.querySelector('kbd').textContent = this.touchMode ? 'TAP' : 'E';
+      this.ui.prompt.classList.add('visible');
+      return;
+    }
+    const interior = this.interiorSystem?.findNearby(this.player.position);
+    this.interiorSystem.nearbyId = interior?.id ?? null;
+    if (interior) {
+      this.ui['prompt-copy'].textContent = `进入 ${interior.label} · ${interior.name}`;
       this.ui.prompt.querySelector('kbd').textContent = this.touchMode ? 'TAP' : 'E';
       this.ui.prompt.classList.add('visible');
       return;
@@ -5528,6 +6549,35 @@ export class Game {
     this.minimapBase = { canvas, minX, maxX, minZ, maxZ, scale: mapScale };
   }
 
+  navigationTarget() {
+    if (this.objectiveTarget) return { x: this.objectiveTarget.x, z: this.objectiveTarget.z, kind: 'objective' };
+    if (this.waypointTarget) return { x: this.waypointTarget.x, z: this.waypointTarget.z, kind: 'waypoint' };
+    return null;
+  }
+
+  updateNavigationRoute(force = false) {
+    if (!this.navigation || !this.player) return;
+    const target = this.navigationTarget();
+    if (!target) {
+      this.routePoints = [];
+      this.routeKey = '';
+      this.routeComputedAt = -Infinity;
+      return;
+    }
+    const player = this.mode === 'vehicle' && this.playerCar ? this.playerCar.position : this.player.position;
+    const key = `${target.kind}:${Math.round(target.x)}:${Math.round(target.z)}`;
+    let nearestRoutePoint = Infinity;
+    for (const point of this.routePoints) {
+      nearestRoutePoint = Math.min(nearestRoutePoint, Math.hypot(point.x - player.x, point.z - player.z));
+    }
+    const routeFresh = this.elapsed - this.routeComputedAt < 12;
+    if (!force && key === this.routeKey && this.routePoints.length > 1 && nearestRoutePoint < 22 && routeFresh) return;
+    const cacheKey = `${target.kind}:${Math.round(target.x)}:${Math.round(target.z)}`;
+    this.routePoints = this.navigation.route(player, target, cacheKey);
+    this.routeKey = key;
+    this.routeComputedAt = this.elapsed;
+  }
+
   drawMinimap() {
     const ctx = this.minimap;
     const size = 256;
@@ -5558,28 +6608,65 @@ export class Game {
       ctx.drawImage(base.canvas, sourceX, sourceY, sourceSize, sourceSize, 0, 0, size, size);
     }
 
-    if (this.objectiveTarget) {
-      const ox = center + (this.objectiveTarget.x - p.x) * scale;
-      const oy = center - (this.objectiveTarget.z - p.z) * scale;
-      const dx = ox - center;
-      const dy = oy - center;
-      const distance = Math.hypot(dx, dy);
-      const maxRadius = center - 20;
-      const routeScale = distance > maxRadius ? maxRadius / distance : 1;
-      const tx = center + dx * routeScale;
-      const ty = center + dy * routeScale;
+    if (this.routePoints.length > 1) {
       ctx.save();
-      ctx.strokeStyle = `rgba(${objectiveRgb},0.3)`;
-      ctx.lineWidth = 6;
-      ctx.shadowColor = `rgba(${objectiveRgb},0.58)`;
-      ctx.shadowBlur = 8;
-      ctx.setLineDash([3, 7]);
+      ctx.strokeStyle = this.navigationTarget()?.kind === 'waypoint' ? 'rgba(98,232,207,.58)' : `rgba(${objectiveRgb},0.46)`;
+      ctx.lineWidth = 4.2;
+      ctx.shadowColor = this.navigationTarget()?.kind === 'waypoint' ? 'rgba(98,232,207,.68)' : `rgba(${objectiveRgb},0.72)`;
+      ctx.shadowBlur = 7;
+      ctx.setLineDash([3, 6]);
       ctx.lineDashOffset = -this.elapsed * 12;
       ctx.beginPath();
-      ctx.moveTo(center, center);
-      ctx.lineTo(tx, ty);
+      this.routePoints.forEach((point, index) => {
+        const px = center + (point.x - p.x) * scale;
+        const py = center - (point.z - p.z) * scale;
+        if (index === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      });
       ctx.stroke();
       ctx.restore();
+    }
+
+    if (this.heat > 0 && this.policePhase === 'search') {
+      ctx.save();
+      ctx.fillStyle = 'rgba(255,79,135,.1)';
+      ctx.strokeStyle = 'rgba(255,79,135,.58)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(
+        center + (this.policeSearchCenter.x - p.x) * scale,
+        center - (this.policeSearchCenter.z - p.z) * scale,
+        Math.max(8, this.policeSearchRadius * scale),
+        0,
+        Math.PI * 2,
+      );
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    for (const interior of this.visibleInteriors()) {
+      const ix = center + (interior.entry.x - p.x) * scale;
+      const iy = center - (interior.entry.z - p.z) * scale;
+      if (ix < 10 || ix > size - 10 || iy < 10 || iy > size - 10) continue;
+      ctx.fillStyle = interior.accent;
+      ctx.beginPath();
+      ctx.arc(ix, iy, 2.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    if (this.waypointTarget) {
+      const wx = center + (this.waypointTarget.x - p.x) * scale;
+      const wy = center - (this.waypointTarget.z - p.z) * scale;
+      if (wx > 4 && wx < size - 4 && wy > 4 && wy < size - 4) {
+        ctx.strokeStyle = '#62e8cf';
+        ctx.fillStyle = 'rgba(98,232,207,.2)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(wx, wy, 6.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
     }
 
     if (this.objectiveTarget) {
@@ -5657,6 +6744,7 @@ export class Game {
   }
 
   showSubtitle(message, duration = 3.5) {
+    if (!this.uxSettings.subtitles) return;
     // Mobile playfields are too short for a second wide text layer between the
     // objective card and controls. Use the compact toast stack instead.
     if (this.touchMode) {
@@ -5686,7 +6774,7 @@ export class Game {
     const previous = this.player;
     const upgraded = createDetailedCharacter({
       ...PLAYER_CHARACTER_OPTIONS,
-      outfitId: this.playerOutfitId,
+      appearance: this.playerAppearance,
       colorwayId: this.playerColorwayId,
     });
     if (upgraded.userData.rig?.type !== 'gltf') return false;
@@ -5696,6 +6784,7 @@ export class Game {
     this.scene.add(upgraded);
     releaseBlobShadows(previous);
     this.scene.remove(previous);
+    disposeCharacterGeometry(previous);
     this.player = upgraded;
     this.playerUpgradePending = false;
     if (this.weapon.equipped) {
@@ -5796,6 +6885,10 @@ export class Game {
     this.heatTimer = 0;
     this.bustedTimer = 0;
     this.heat = 0;
+    this.policePhase = 'clear';
+    this.policeSearchTimer = 0;
+    this.policeSearchDuration = 0;
+    this.policeSpotted = false;
     this.starElements.forEach((star) => star.classList.remove('on'));
     this.ui.wanted.classList.remove('active');
     this.ui.wanted.dataset.level = '0';
@@ -5939,6 +7032,7 @@ export class Game {
   }
 
   updateCamera(dt) {
+    if (!this.uxSettings.cameraShake || !this.uxSettings.motion) this.cameraShake = 0;
     if (this.studioMode) {
       this.poseStudio?.updateCamera(dt);
       return;

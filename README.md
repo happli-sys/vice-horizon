@@ -1,14 +1,14 @@
 # VICE HORIZON
 
-一个纯前端、可自由驾驶的 3D 开放世界城市原型。视觉方向受迈阿密南滩和现代城市开放世界游戏启发，但不包含 Rockstar/GTA 的版权资产。
+一个纯前端、可自由驾驶的 3D 开放世界城市游戏。视觉方向受迈阿密南滩和现代城市开放世界游戏启发，但不包含 Rockstar/GTA 的版权资产。
 
-当前版本已把随机程序化网格城市替换为真实 OpenStreetMap 街区，并使用 CC0 PBR 材质、模块化都市角色包和 6 套可切换主角造型。
+当前版本使用真实 OpenStreetMap 街区、CC0 PBR 材质和模块化都市角色包，并把换装、室内、地图导航、通缉搜索和存档底座升级为 4.0 系统。
 
 在线试玩：<https://happli-sys.github.io/vice-horizon/>
 
-当前开发版本：**v3.0.0-alpha.2 画质革新版（NEON COAST）**。在 v2 的动态城市、生涯、竞速与通缉基础上，新增独立 HDR/MSAA 后期管线、动态天空与月亮/星空/暴雨云层、湿地材质联动、雨夜霓虹反射、警灯地面光池、12 栋重点酒店立面与临街橱窗、带胎纹/胎肩的车辆轮组、照片模式时间/天气/焦距/曝光控制、6 套主角造型衣橱、街道净空优化，以及手机小地图收纳和画质状态面板。
+当前开发版本：**v4.0.0-alpha.2 城市生活系统版（NIGHT SHIFT）**。在 v3 的画质、动态城市、生涯、竞速和追捕基础上，新增六部位独立衣橱与解锁收藏、可进入的安全屋/车库/便利店/夜店、全屏城市地图与道路 A* 导航、目击犯罪与搜索逃脱、被捕结算、体验设置、主题化室内场景、地图海洋/罗盘/比例尺与车库升级闭环，以及 v4 存档迁移。
 
-v2.0 阶段清单见 [`docs/V2_ROADMAP.md`](docs/V2_ROADMAP.md)，v3.0 需求与验收基线见 [`docs/V3_GRAPHICS_UPGRADE.md`](docs/V3_GRAPHICS_UPGRADE.md)。
+v2.0 阶段清单见 [`docs/V2_ROADMAP.md`](docs/V2_ROADMAP.md)，v3.0 画质基线见 [`docs/V3_GRAPHICS_UPGRADE.md`](docs/V3_GRAPHICS_UPGRADE.md)，v4.0 产品需求与验收基线见 [`docs/V4_PRODUCT_REQUIREMENTS.md`](docs/V4_PRODUCT_REQUIREMENTS.md)。
 
 ## 运行
 
@@ -32,12 +32,12 @@ npm run preview
 npm run test:smoke
 ```
 
-脚本会自动构建、启动独立预览服务，并检查桌面启动、车辆/行人基线、车辆耐久、存档恢复、手机默认电影级画质和触控层。找不到 Chrome 时可通过 `CHROME_PATH` 指定浏览器路径。
+脚本会自动构建、启动独立预览服务，并检查桌面/手机启动、车辆与行人基线、道路净空、六部位换装、服装解锁、v4 存档恢复、室内进出、地图导航、通缉搜索、车辆耐久和触控层。找不到 Chrome 时可通过 `CHROME_PATH` 指定浏览器路径。
 
 ## 核心玩法
 
 - 第三人称步行、冲刺、跳跃、鼠标 / 右键拖动 / 方向键自由环顾（含上下视角）
-- `O` 打开人物衣橱：6 套模块化都市造型、4 组服装配色，即时换装并保存到本机
+- `O` 打开人物衣橱 2.0：头部、上衣、外套、下装、鞋子、配饰 6 个独立部位，35 个可选部件、8 组配色；高级部件按等级与现金解锁，支持随机搭配、恢复上次和 5 套本地方案
 - 街道净空优化：所有静态街道设施与碰撞体避开行车道；交通灯移到路缘，路口中央隔离柱已移除
 - 靠近街车按 `E` 播放靠近车门、拉出司机、坐进驾驶位的分阶段夺车动作；纯抢车不触发通缉
 - 驾驶中按 `E` 下车
@@ -49,6 +49,9 @@ npm run test:smoke
 - 人物步态重新调校：步行速度降为 2.55 m/s、奔跑为 9.6 m/s，加入髋胸反向扭转、摆臂跟随、脚踝滚动、加速前倾和转向侧倾，使 Walk / Jog / Sprint 混合更自然
 - 重生会完整重建动态世界：所有车辆、警车、行人和拾取物恢复初始状态，爆炸残骸、火光、烟雾、胎痕与焦痕清空；合约、资金、通缉、护甲和弹药同步重置
 - 医疗包、防弹衣和弹药拾取物
+- `M` 打开全屏城市地图：点击设置导航点，支持服务/室内筛选、道路图上 A* 路线和小地图持续指引
+- 4 个可进入室内：安全屋、车库、便利店和夜店；按 `E` 进入，可换装、休息、保存、购买补给和维修车辆
+- 犯罪目击、追捕、搜索与逃脱阶段；脱离视野后警方搜索最后已知区域，被捕只扣除罚款并保留生涯与解锁内容
 - 动态交通、警车追逐、通缉热度和车辆/建筑碰撞
 - 昼夜循环与晴朗 / 多云 / 降雨天气；雨天会降低制动、极速和转向抓地力
 - 动态交通信号灯、车辆按灯控停车、18 条行人过街路线，行人会等待红灯结束再穿越
@@ -214,21 +217,23 @@ Cloudflare 的 `pages.dev` 在国内也可能不稳定。若需要长期稳定�
 - 步行动态相机改为轻微肩后构图，FOV 61、可视天空更多，主角不再死居中挡住街道。
 - 主角与 NPC 重建了开放式外套壳层，修正上臂误判为裸肤导致的“无袖紧身衣”效果；主角增加墨镜、金属项链、更收束的发型轮廓和短侧发。
 
-当前测试基准（1440×900、电影级）：白天出生街景约 **916 draw calls / 3.39M triangles / 60 FPS / 16.7ms**；雨夜 3 星追捕约 **868 draw calls / 3.50M triangles / 60 FPS / 16.7ms**。手机 844×390、2.25× DPR 的浏览器设备模拟约 **59 FPS / 977 draw calls / 3.71M triangles**，真实手机仍需继续做机型回归。相较 v2 基线，12 栋重点建筑、车轮胎纹和湿地效果总共增加约 44 个 draw calls 和 5.4 万三角面。爆炸峰值只增加约 4–6 个 draw calls。数据可在 `?debug=1` 面板中查看。
+v3 画质基线参考（1440×900、电影级）：白天出生街景约 **916 draw calls / 3.39M triangles / 60 FPS / 16.7ms**；雨夜 3 星追捕约 **868 draw calls / 3.50M triangles / 60 FPS / 16.7ms**。手机 844×390、2.25× DPR 的浏览器设备模拟约 **59 FPS / 977 draw calls / 3.71M triangles**，真实手机仍需继续做机型回归。相较 v2 基线，12 栋重点建筑、车轮胎纹和湿地效果总共增加约 44 个 draw calls 和 5.4 万三角面。爆炸峰值只增加约 4–6 个 draw calls。数据可在 `?debug=1` 面板中查看。
 
 ## 关键文件
 
 - `src/world/realCity.js`：OSM 城市、道路、建筑、街区设施和批次合并
-- `src/world/characters.js`：精细人物 GLB 加载、骨骼动画和距离裁剪
+- `src/world/characters.js`：模块化人物 GLB、六部位混搭模型、配饰绑定、骨骼动画、服装解锁目录和距离裁剪
 - `src/game/PoseStudio.js`：姿势预设、手脚双骨 IK、环绕机位和 PNG 截图
 - `src/render/RenderPipeline.js`：HDR/MSAA 后期目标、Bloom、调色和雨夜/夜间氛围参数
 - `src/render/CinematicGrade.js`：单 Pass 电影级调色、太阳光晕、暗角、颗粒与色散
 - `src/game/quality/QualityManager.js`：电影级 / 均衡 / 流畅优先、DPR、MSAA、湿地反射和动态分辨率预算
-- `src/game/Game.js`：驾驶、碰撞、交通、警察、相机、HUD 和性能预算
-- `src/game/persistence/SaveStore.js`：版本化 IndexedDB/localStorage 双存储、迁移与存档摘要
+- `src/game/Game.js`：驾驶、碰撞、交通、目击/追捕/搜索、室内入口、地图导航、衣橱、相机、HUD 和性能预算
+- `src/game/persistence/SaveStore.js`：schema v4 的 IndexedDB/localStorage 双存储、v1–v3 迁移与存档摘要
 - `src/game/systems/CareerSystem.js`：等级、经验、合同/竞速统计、改装等级与车辆性能加成
 - `src/game/systems/EnvironmentSystem.js`：昼夜关键帧、天气过渡、雨粒子、时间/天气 HUD 与存档状态
-- `scripts/smoke-test.mjs`：桌面、手机、存档、竞速和车辆耐久的 Playwright 冒烟回归
+- `src/game/systems/NavigationSystem.js`：OSM 道路图构建、A* 路径计算与缓存
+- `src/game/systems/InteriorSystem.js`：安全屋、车库、便利店、夜店的入口与服务动作
+- `scripts/smoke-test.mjs`：桌面、手机、衣橱、地图、室内、通缉搜索、存档、竞速和车辆耐久的 Playwright 冒烟回归
 - `src/world/vehicles.js`：程序化车辆、轮组动画和耐久状态
 - `src/world/effects.js`：固定容量火花/火焰/烟雾对象池、爆炸闪光、冲击波和焦黑地面
 - `src/ui/audio.js`：程序化引擎、警笛、枪械、拳击、爆炸和车载电台

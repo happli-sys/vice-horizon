@@ -110,6 +110,10 @@ try {
       weather: game.environment.weather,
       playerModular: Boolean(game.player.userData.rig?.modular),
       playerOutfit: game.player.userData.rig?.outfitId,
+      wardrobeSlots: document.querySelectorAll('.wardrobe-slot').length,
+      interiors: game.worldInteriorMarkers.length,
+      navNodes: game.navigation?.nodes?.size ?? 0,
+      contentErrors: window.__VH_CONTENT_ERRORS__ ?? [],
       npcsModular: game.pedestrians.every((npc) => npc.userData.rig?.modular),
       removedRoadObstacles: game.city.removedRoadObstacles,
       roadObstacles,
@@ -129,6 +133,10 @@ try {
   assert(baseline.crossings >= 10 && baseline.trafficSignals >= 12, 'Dynamic traffic system is incomplete.');
   assert(baseline.weather === 'clear', 'Default weather changed unexpectedly.');
   assert(baseline.playerModular && baseline.playerOutfit, 'The modular protagonist failed to initialize.');
+  assert(baseline.wardrobeSlots === 6, 'Wardrobe 2.0 did not initialize six independent slots.');
+  assert(baseline.interiors === 4, 'Interior catalog did not initialize four locations.');
+  assert(baseline.navNodes > 1000, 'Road navigation graph did not initialize.');
+  assert(baseline.contentErrors.length === 0, `Content validation failed: ${baseline.contentErrors.join('; ')}`);
   assert(baseline.npcsModular, 'One or more pedestrians still use the legacy character rig.');
   assert(baseline.roadObstacles === 0, `${baseline.roadObstacles} static props still block the drivable street network.`);
   assert(baseline.limits.sedan === 15 && baseline.limits.truck === 30 && baseline.limits.motorcycle === 10, 'Vehicle durability limits changed unexpectedly.');
@@ -161,25 +169,44 @@ try {
   await desktop.page.evaluate(() => document.getElementById('pose-close').click());
   await desktop.page.waitForTimeout(120);
 
+  await desktop.page.evaluate(() => {
+    const game = window.__VICE_HORIZON__;
+    game.career.level = 5;
+    game.cash = 10000;
+  });
   await desktop.page.keyboard.press('o');
   await desktop.page.waitForSelector('#wardrobe-screen:not([hidden])', { timeout: 5000 });
-  await desktop.page.click('[data-outfit="punk-wave"]');
-  await desktop.page.waitForFunction(() => window.__VICE_HORIZON__.playerOutfitId === 'punk-wave');
+  await desktop.page.click('[data-wardrobe-slot="top"]');
+  await desktop.page.click('.wardrobe-card[data-wardrobe-item="punk-wave"]');
+  await desktop.page.waitForFunction(() => window.__VICE_HORIZON__.playerAppearance.top === 'punk-wave');
+  await desktop.page.click('[data-wardrobe-slot="outer"]');
+  await desktop.page.click('.wardrobe-card[data-wardrobe-item="orbit-harness"]');
+  await desktop.page.click('.wardrobe-card[data-wardrobe-item="orbit-harness"]');
+  await desktop.page.waitForFunction(() => window.__VICE_HORIZON__.playerAppearance.outer === 'orbit-harness');
+  await desktop.page.click('[data-wardrobe-slot="accessory"]');
+  await desktop.page.click('.wardrobe-card[data-wardrobe-item="visor"]');
+  await desktop.page.click('.wardrobe-card[data-wardrobe-item="visor"]');
+  await desktop.page.waitForFunction(() => window.__VICE_HORIZON__.playerAppearance.accessory === 'visor');
   await desktop.page.click('[data-colorway="aqua"]');
-  await desktop.page.waitForTimeout(120);
+  await desktop.page.waitForTimeout(160);
   const wardrobeState = await desktop.page.evaluate(() => {
     const game = window.__VICE_HORIZON__;
     return {
       active: game.wardrobeMode,
-      outfit: game.playerOutfitId,
-      rigOutfit: game.player.userData.rig.outfitId,
+      appearance: game.playerAppearance,
+      rigAppearance: game.player.userData.rig.appearance,
       colorway: game.player.userData.rig.colorwayId,
       cards: document.querySelectorAll('.wardrobe-card').length,
-      selected: document.querySelector('.wardrobe-card.selected')?.dataset.outfit,
+      slots: document.querySelectorAll('.wardrobe-slot').length,
+      selected: document.querySelector('.wardrobe-card.selected')?.dataset.wardrobeItem,
+      unlocks: [...game.wardrobeUnlocks],
+      cash: game.cash,
     };
   });
-  assert(wardrobeState.active && wardrobeState.outfit === 'punk-wave' && wardrobeState.rigOutfit === 'punk-wave', 'Wardrobe outfit swap failed.');
-  assert(wardrobeState.colorway === 'aqua' && wardrobeState.cards >= 6 && wardrobeState.selected === 'punk-wave', 'Wardrobe UI or colorway state failed.');
+  assert(wardrobeState.active && wardrobeState.appearance.top === 'punk-wave' && wardrobeState.appearance.outer === 'orbit-harness', 'Wardrobe independent top/outer swap failed.');
+  assert(wardrobeState.appearance.accessory === 'visor' && wardrobeState.rigAppearance?.accessory === 'visor', 'Wardrobe accessory layer did not reach the runtime rig.');
+  assert(wardrobeState.colorway === 'aqua' && wardrobeState.cards >= 6 && wardrobeState.slots === 6 && wardrobeState.selected === 'visor', 'Wardrobe 2.0 UI or colorway state failed.');
+  assert(wardrobeState.unlocks.includes('outer:orbit-harness') && wardrobeState.unlocks.includes('accessory:visor') && wardrobeState.cash === 7900, 'Wardrobe unlock purchase failed.');
   await desktop.page.click('#wardrobe-close');
   await desktop.page.waitForTimeout(150);
   const wardrobeClosed = await desktop.page.evaluate(() => ({
@@ -188,8 +215,97 @@ try {
   }));
   assert(wardrobeClosed.hidden && !wardrobeClosed.paused, 'Wardrobe did not return to gameplay cleanly.');
 
+  await desktop.page.keyboard.press('m');
+  await desktop.page.waitForSelector('#world-map-screen:not([hidden])', { timeout: 5000 });
+  const mapBox = await desktop.page.locator('#world-map-canvas').boundingBox();
+  await desktop.page.mouse.click(mapBox.x + mapBox.width * 0.54, mapBox.y + mapBox.height * 0.46);
+  await desktop.page.waitForTimeout(180);
+  const mapState = await desktop.page.evaluate(() => {
+    const game = window.__VICE_HORIZON__;
+    return {
+      active: game.mapMode,
+      waypoint: game.waypointTarget,
+      route: game.routePoints.length,
+      pois: document.querySelectorAll('.world-map-poi').length,
+      filters: document.querySelectorAll('[data-map-filter]').length,
+    };
+  });
+  assert(mapState.active && mapState.waypoint && mapState.route > 1, 'Full map waypoint or road route failed.');
+  assert(mapState.pois === 4 && mapState.filters === 3, 'Full map POI filters failed.');
+  await desktop.page.click('#world-map-close');
+  await desktop.page.waitForTimeout(160);
+
+  await desktop.page.evaluate(() => {
+    const game = window.__VICE_HORIZON__;
+    const entry = game.worldInteriorMarkers.find((marker) => marker.interior.id === 'safehouse').interior.entry;
+    game.player.position.set(entry.x, game.city.getGroundHeight(entry.x, entry.z), entry.z);
+  });
+  await desktop.page.waitForTimeout(140);
+  await desktop.page.keyboard.press('e');
+  await desktop.page.waitForSelector('#interior-screen:not([hidden])', { timeout: 5000 });
+  const interiorState = await desktop.page.evaluate(() => ({
+    active: window.__VICE_HORIZON__.interiorSystem.activeId,
+    paused: window.__VICE_HORIZON__.paused,
+    title: document.getElementById('interior-title').textContent,
+    actions: document.querySelectorAll('.interior-action').length,
+  }));
+  assert(interiorState.active === 'safehouse' && interiorState.paused && interiorState.actions >= 3, 'Safehouse interior interaction failed.');
+  await desktop.page.click('[data-interior-action="wardrobe"]');
+  await desktop.page.waitForSelector('#wardrobe-screen:not([hidden])', { timeout: 5000 });
+  await desktop.page.click('#wardrobe-close');
+  await desktop.page.waitForTimeout(120);
+  const interiorReturn = await desktop.page.evaluate(() => ({
+    interiorHidden: document.getElementById('interior-screen').hidden,
+    paused: window.__VICE_HORIZON__.paused,
+  }));
+  assert(!interiorReturn.interiorHidden && interiorReturn.paused, 'Wardrobe did not return to the active interior.');
+  await desktop.page.click('#interior-exit');
+  await desktop.page.waitForTimeout(160);
+  const interiorExit = await desktop.page.evaluate(() => ({
+    active: window.__VICE_HORIZON__.interiorSystem.activeId,
+    paused: window.__VICE_HORIZON__.paused,
+  }));
+  assert(!interiorExit.active && !interiorExit.paused, 'Interior exit did not return to the city.');
+
+  const policeState = await desktop.page.evaluate(() => {
+    const game = window.__VICE_HORIZON__;
+    game.setWanted(0);
+    game.policeCars.forEach((car) => { car.visible = false; });
+    const hiddenCrimeReported = game.reportCrime(2, { x: game.worldBounds.minX + 10, z: game.worldBounds.minZ + 10 }, { witnessRange: 2, policeRange: 2, silent: true });
+    game.setWanted(3);
+    game.activatePolice();
+    game.policePhase = 'search';
+    game.policeSearchTimer = 0;
+    game.policeSearchDuration = 10;
+    game.updateWantedHud();
+    return {
+      hiddenCrimeReported,
+      heat: game.heat,
+      phase: game.policePhase,
+      hud: document.getElementById('wanted-copy').textContent,
+      units: game.policeCars.filter((car) => car.userData.vehicle.chasing).length,
+    };
+  });
+  assert(!policeState.hiddenCrimeReported && policeState.heat === 3, 'Unwitnessed crime incorrectly created immediate heat.');
+  assert(policeState.phase === 'search' && policeState.hud.includes('SEARCH') && policeState.units >= 5, 'Police search phase or 3-star response failed.');
+  await desktop.page.evaluate(() => {
+    const game = window.__VICE_HORIZON__;
+    game.setWanted(3);
+    game.cash = 5000;
+    game.career.completedContracts = 2;
+    game.arrestPlayer();
+  });
+  const arrestState = await desktop.page.evaluate(() => ({
+    cash: window.__VICE_HORIZON__.cash,
+    heat: window.__VICE_HORIZON__.heat,
+    completed: window.__VICE_HORIZON__.career.completedContracts,
+    busted: window.__VICE_HORIZON__.bustedCount,
+  }));
+  assert(arrestState.cash === 4250 && arrestState.heat === 0 && arrestState.completed === 2 && arrestState.busted === 1, 'Arrest fine or career retention failed.');
+
   await desktop.page.evaluate(async () => {
     const game = window.__VICE_HORIZON__;
+    game.career.completedContracts = 0;
     game.startContract(1);
     game.beginContractDelivery();
     game.elapsed += 2;
@@ -221,11 +337,19 @@ try {
       armor: game.armor,
       ammo: game.weapon.ammo,
       reserve: game.weapon.reserve,
+      appearance: game.playerAppearance,
+      colorway: game.playerColorwayId,
+      waypoint: game.waypointTarget,
+      unlocks: [...game.wardrobeUnlocks],
+      saveSchema: game.pendingSave?.schemaVersion,
     };
   });
   assert(restored.cash === 7777 && restored.health === 63 && restored.armor === 42, 'Economy or player stats did not restore.');
   assert(restored.mode === 'vehicle' && restored.vehicle, 'Saved vehicle state did not restore.');
   assert(restored.completed === 1 && restored.ammo === 7 && restored.reserve === 31, 'Career or weapon state did not restore.');
+  assert(restored.appearance.top === 'punk-wave' && restored.appearance.outer === 'orbit-harness' && restored.appearance.accessory === 'visor', 'Wardrobe appearance did not restore from save.');
+  assert(restored.colorway === 'aqua' && restored.waypoint && restored.saveSchema === 4, 'Colorway, waypoint, or save schema v4 did not restore.');
+  assert(restored.unlocks.includes('outer:orbit-harness') && restored.unlocks.includes('accessory:visor'), 'Wardrobe unlock ownership did not restore.');
 
   await desktop.page.evaluate(() => window.__VICE_HORIZON__.setPaused(true));
   await desktop.page.click('#race-button');
@@ -333,12 +457,15 @@ try {
   assert(mobileState.mapCompact && mobileState.mapWidth <= 96 && mobileState.mapToggleVisible, 'Mobile minimap did not start compact.');
   assert(/MSAA/.test(mobileState.qualityStatus), 'Quality settings did not expose renderer details.');
   await mobile.page.tap('#map-toggle');
-  await mobile.page.waitForTimeout(120);
+  await mobile.page.waitForSelector('#world-map-screen:not([hidden])', { timeout: 5000 });
   const expandedMap = await mobile.page.evaluate(() => ({
-    compact: document.getElementById('map-wrap').classList.contains('compact'),
-    width: document.getElementById('map-wrap').getBoundingClientRect().width,
+    mapMode: window.__VICE_HORIZON__.mapMode,
+    visible: !document.getElementById('world-map-screen').hidden,
+    canvasWidth: document.getElementById('world-map-canvas').getBoundingClientRect().width,
   }));
-  assert(!expandedMap.compact && expandedMap.width > 100, 'Mobile minimap did not expand on demand.');
+  assert(expandedMap.mapMode && expandedMap.visible && expandedMap.canvasWidth > 200, 'Mobile full map did not open on demand.');
+  await mobile.page.tap('#world-map-close');
+  await mobile.page.waitForTimeout(120);
   await mobile.page.tap('#touch-crouch');
   await mobile.page.waitForTimeout(80);
   const coverState = await mobile.page.evaluate(() => {

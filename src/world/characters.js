@@ -122,11 +122,113 @@ export const PLAYER_COLORWAYS = [
   { id: 'vice', label: 'VICE 粉', tint: 0xff5a91 },
   { id: 'aqua', label: '海风蓝', tint: 0x54dff2 },
   { id: 'sunset', label: '落日橙', tint: 0xffb24d },
+  { id: 'mint', label: '薄荷绿', tint: 0x62f2cf },
+  { id: 'violet', label: '夜紫', tint: 0xa86bff },
+  { id: 'gold', label: '海岸金', tint: 0xe7c36c },
+  { id: 'ice', label: '冰白', tint: 0xdff3ff },
 ];
+
+export const WARDROBE_SLOTS = [
+  { id: 'head', label: '头部', kicker: 'HEAD', description: '发型、面部与头部轮廓。' },
+  { id: 'top', label: '上衣', kicker: 'TOP', description: '决定角色上半身主造型。' },
+  { id: 'outer', label: '外套', kicker: 'OUTER', description: '叠穿壳层，增加轮廓和层次。' },
+  { id: 'bottom', label: '下装', kicker: 'BOTTOM', description: '裤装、裙装与护腿。' },
+  { id: 'shoes', label: '鞋子', kicker: 'SHOES', description: '鞋型与脚步轮廓。' },
+  { id: 'accessory', label: '配饰', kicker: 'ACCESSORY', description: '头盔、背包、墨镜与金属配饰。' },
+];
+
+export const OUTER_LAYERS = [
+  { id: 'none', label: '无外套', description: '保留上衣原始轮廓。', sourceOutfitId: null, tint: 0xffffff, unlockLevel: 1, price: 0 },
+  { id: 'neon-shell', label: '霓虹机能壳', description: '轻薄壳层与海风蓝反光。', sourceOutfitId: 'neon-runner', tint: 0x54dff2, unlockLevel: 1, price: 0 },
+  { id: 'coast-overshirt', label: '海岸罩衫', description: '宽松浅色罩衫，适合白天海岸。', sourceOutfitId: 'coast-casual', tint: 0xffc875, unlockLevel: 2, price: 400 },
+  { id: 'violet-hood', label: '紫夜连帽层', description: '宽松连帽外壳与深紫阴影。', sourceOutfitId: 'violet-hoodie', tint: 0xa86bff, unlockLevel: 3, price: 650 },
+  { id: 'orbit-harness', label: '轨道护具', description: '机能护甲外壳，轮廓更硬朗。', sourceOutfitId: 'orbit-armor', tint: 0x62f2cf, unlockLevel: 4, price: 1200 },
+];
+
+export const ACCESSORIES = [
+  { id: 'none', label: '无配饰', description: '保持干净轮廓。', kind: 'none', unlockLevel: 1, price: 0 },
+  { id: 'shades', label: '夜行墨镜', description: '低反光黑色镜片。', kind: 'shades', unlockLevel: 1, price: 0 },
+  { id: 'chain', label: '海岸链饰', description: '胸前金属链条。', kind: 'chain', unlockLevel: 1, price: 0 },
+  { id: 'headset', label: '无线耳机', description: '头梁与双耳罩。', kind: 'headset', unlockLevel: 2, price: 300 },
+  { id: 'backpack', label: '夜班背包', description: '背部机能收纳包。', kind: 'backpack', unlockLevel: 3, price: 450 },
+  { id: 'visor', label: '数据面罩', description: '半透明发光护目镜。', kind: 'visor', unlockLevel: 4, price: 900 },
+];
+
+export const DEFAULT_APPEARANCE = Object.freeze({
+  head: 'punk-wave',
+  top: 'neon-runner',
+  outer: 'none',
+  bottom: 'neon-runner',
+  shoes: 'neon-runner',
+  accessory: 'chain',
+});
+
 const PLAYER_OUTFIT_BY_ID = new Map(PLAYER_OUTFITS.map((outfit) => [outfit.id, outfit]));
 const PLAYER_COLORWAY_BY_ID = new Map(PLAYER_COLORWAYS.map((colorway) => [colorway.id, colorway]));
+const OUTER_LAYER_BY_ID = new Map(OUTER_LAYERS.map((item) => [item.id, item]));
+const ACCESSORY_BY_ID = new Map(ACCESSORIES.map((item) => [item.id, item]));
 const playerOutfitModels = new Map();
 const playerOutfitLoads = new Map();
+
+const REGION_PATTERNS = {
+  head: /_Head(?:_\d+)?$/i,
+  top: /_Body(?:_\d+)?$/i,
+  bottom: /_Legs(?:_\d+)?$/i,
+  shoes: /_Feet(?:_\d+)?$/i,
+};
+
+function validOutfitId(value, fallback) {
+  return PLAYER_OUTFIT_BY_ID.has(value) ? value : fallback;
+}
+
+export function normalizeAppearance(value = {}) {
+  const legacy = value.outfitId ?? value.outfit;
+  return {
+    head: validOutfitId(value.head, validOutfitId(legacy, DEFAULT_APPEARANCE.head)),
+    top: validOutfitId(value.top, validOutfitId(legacy, DEFAULT_APPEARANCE.top)),
+    outer: OUTER_LAYER_BY_ID.has(value.outer) ? value.outer : DEFAULT_APPEARANCE.outer,
+    bottom: validOutfitId(value.bottom, validOutfitId(legacy, DEFAULT_APPEARANCE.bottom)),
+    shoes: validOutfitId(value.shoes, validOutfitId(legacy, DEFAULT_APPEARANCE.shoes)),
+    accessory: ACCESSORY_BY_ID.has(value.accessory) ? value.accessory : DEFAULT_APPEARANCE.accessory,
+  };
+}
+
+export function wardrobeItemsForSlot(slotId) {
+  if (slotId === 'outer') return OUTER_LAYERS;
+  if (slotId === 'accessory') return ACCESSORIES;
+  return PLAYER_OUTFITS.map((outfit) => ({ ...outfit, tint: outfit.accent }));
+}
+
+export function getOuterLayer(id = 'none') {
+  return OUTER_LAYER_BY_ID.get(id) ?? OUTER_LAYER_BY_ID.get('none');
+}
+
+export function getAccessory(id = 'none') {
+  return ACCESSORY_BY_ID.get(id) ?? ACCESSORY_BY_ID.get('none');
+}
+
+export function validateWardrobeCatalog() {
+  const errors = [];
+  const outfitIds = new Set(PLAYER_OUTFITS.map((item) => item.id));
+  if (outfitIds.size !== PLAYER_OUTFITS.length) errors.push('Outfit ids must be unique.');
+  const slotIds = new Set(WARDROBE_SLOTS.map((slot) => slot.id));
+  for (const slot of ['head', 'top', 'bottom', 'shoes']) {
+    if (!slotIds.has(slot)) errors.push(`Missing wardrobe slot: ${slot}`);
+  }
+  for (const slot of ['head', 'top', 'bottom', 'shoes']) {
+    if (!wardrobeItemsForSlot(slot).every((item) => outfitIds.has(item.id))) errors.push(`Slot ${slot} references an unknown outfit.`);
+  }
+  for (const slot of ['outer', 'accessory']) {
+    if (!slotIds.has(slot)) errors.push(`Missing wardrobe slot: ${slot}`);
+    if (!wardrobeItemsForSlot(slot).length) errors.push(`Slot ${slot} has no items.`);
+  }
+  return errors;
+}
+
+export function appearanceFingerprint(appearance = DEFAULT_APPEARANCE, colorwayId = 'original') {
+  const normalized = normalizeAppearance(appearance);
+  return `${WARDROBE_SLOTS.map((slot) => normalized[slot.id]).join('|')}::${colorwayId}`;
+}
 
 export function getPlayerOutfit(outfitId = DEFAULT_PLAYER_OUTFIT) {
   return PLAYER_OUTFIT_BY_ID.get(outfitId) ?? PLAYER_OUTFIT_BY_ID.get(DEFAULT_PLAYER_OUTFIT);
@@ -527,6 +629,304 @@ function compactModularModel(model, colorway) {
   return mergedMeshes;
 }
 
+const NON_TINTABLE_MATERIAL = /(skin|eye|brow|hair|beard)/i;
+
+function materialColorForRegion(material, colorway, tint = null, tintStrength = 0) {
+  const color = material?.color?.clone?.() ?? new THREE.Color(0xffffff);
+  const materialName = material?.name ?? '';
+  if (colorway?.tint !== 0xffffff && PLAYER_ACCENT_MATERIAL.test(materialName)) {
+    color.multiply(new THREE.Color(colorway.tint));
+  }
+  if (tint !== null && tintStrength > 0 && !NON_TINTABLE_MATERIAL.test(materialName)) {
+    color.lerp(new THREE.Color(tint), tintStrength);
+  }
+  return color;
+}
+
+function buildRegionGeometry(sourceScene, region, colorway, options = {}) {
+  const pattern = REGION_PATTERNS[region];
+  if (!pattern || !sourceScene) return null;
+  const geometries = [];
+  sourceScene.traverse((child) => {
+    if (!child.isSkinnedMesh || !child.visible || !pattern.test(child.name ?? '')) return;
+    if (isSourceWeaponPart(child) || !child.geometry?.attributes?.skinIndex) return;
+    let geometry = child.geometry.clone();
+    if (geometry.index) geometry = geometry.toNonIndexed();
+    for (const name of Object.keys(geometry.attributes)) {
+      if (!['position', 'normal', 'skinIndex', 'skinWeight'].includes(name)) geometry.deleteAttribute(name);
+    }
+    if (!geometry.attributes.position || !geometry.attributes.skinIndex || !geometry.attributes.skinWeight) {
+      geometry.dispose();
+      return;
+    }
+    if (!geometry.attributes.normal) geometry.computeVertexNormals();
+    if (options.inflate) {
+      const position = geometry.attributes.position;
+      const normal = geometry.attributes.normal;
+      for (let i = 0; i < position.count; i += 1) {
+        position.setXYZ(
+          i,
+          position.getX(i) + normal.getX(i) * options.inflate,
+          position.getY(i) + normal.getY(i) * options.inflate,
+          position.getZ(i) + normal.getZ(i) * options.inflate,
+        );
+      }
+      position.needsUpdate = true;
+    }
+    const material = Array.isArray(child.material) ? child.material[0] : child.material;
+    const color = materialColorForRegion(material, colorway, options.tint, options.tintStrength);
+    const count = geometry.attributes.position.count;
+    const colors = new Float32Array(count * 3);
+    for (let i = 0; i < count; i += 1) {
+      colors[i * 3] = color.r;
+      colors[i * 3 + 1] = color.g;
+      colors[i * 3 + 2] = color.b;
+    }
+    geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geometry.morphAttributes = {};
+    geometries.push(geometry);
+  });
+  if (!geometries.length) return null;
+  const merged = geometries.length === 1 ? geometries[0] : mergeGeometries(geometries, false);
+  if (!merged) {
+    for (const geometry of geometries) geometry.dispose();
+    return null;
+  }
+  if (geometries.length > 1) for (const geometry of geometries) geometry.dispose();
+  if (!merged.attributes.normal) merged.computeVertexNormals();
+  merged.computeBoundingBox();
+  merged.computeBoundingSphere();
+  return merged;
+}
+
+function regionTemplates(model) {
+  const templates = {};
+  model.traverse((child) => {
+    if (!child.isSkinnedMesh) return;
+    for (const [region, pattern] of Object.entries(REGION_PATTERNS)) {
+      if (templates[region] || !pattern.test(child.name ?? '')) continue;
+      templates[region] = {
+        parent: child.parent ?? model,
+        position: child.position.clone(),
+        quaternion: child.quaternion.clone(),
+        scale: child.scale.clone(),
+        bindMode: child.bindMode,
+        bindMatrix: child.bindMatrix.clone(),
+        skeleton: child.skeleton,
+      };
+    }
+  });
+  return templates;
+}
+
+function addSkinnedRegion(model, template, geometry, options = {}) {
+  if (!template || !geometry) {
+    geometry?.dispose?.();
+    return null;
+  }
+  const material = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: options.roughness ?? 0.64,
+    metalness: options.metalness ?? 0.02,
+    side: options.side ?? THREE.FrontSide,
+  });
+  const mesh = new THREE.SkinnedMesh(geometry, material);
+  mesh.name = options.name ?? 'MixedAppearanceRegion';
+  mesh.position.copy(template.position);
+  mesh.quaternion.copy(template.quaternion);
+  mesh.scale.copy(template.scale);
+  mesh.bindMode = template.bindMode;
+  mesh.castShadow = false;
+  mesh.receiveShadow = true;
+  mesh.frustumCulled = true;
+  template.parent.add(mesh);
+  mesh.bind(template.skeleton, template.bindMatrix);
+  return mesh;
+}
+
+function makeAccessoryMaterial(color, options = {}) {
+  return new THREE.MeshStandardMaterial({
+    color,
+    roughness: options.roughness ?? 0.42,
+    metalness: options.metalness ?? 0.08,
+    transparent: Boolean(options.transparent),
+    opacity: options.opacity ?? 1,
+    emissive: options.emissive ?? 0x000000,
+    emissiveIntensity: options.emissiveIntensity ?? 0,
+    side: options.side ?? THREE.DoubleSide,
+  });
+}
+
+function accessoryMesh(geometry, material, position, rotation = null) {
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.position.set(position[0], position[1], position[2]);
+  if (rotation) mesh.rotation.set(rotation[0], rotation[1], rotation[2]);
+  mesh.castShadow = false;
+  mesh.receiveShadow = true;
+  return mesh;
+}
+
+function createOuterRig(model, outer, colorway) {
+  if (!outer || outer.id === 'none' || !outer.sourceOutfitId) return null;
+  const accent = outer.tint ?? (colorway?.tint !== 0xffffff ? colorway.tint : 0x62e8cf);
+  const group = new THREE.Group();
+  group.name = `WardrobeOuter:${outer.id}`;
+  const shell = makeAccessoryMaterial(accent, {
+    roughness: outer.id === 'orbit-harness' ? 0.34 : 0.58,
+    metalness: outer.id === 'orbit-harness' ? 0.38 : 0.05,
+    transparent: outer.id === 'neon-shell',
+    opacity: outer.id === 'neon-shell' ? 0.9 : 1,
+    emissive: outer.id === 'neon-shell' ? accent : 0x000000,
+    emissiveIntensity: outer.id === 'neon-shell' ? 0.14 : 0,
+  });
+  const dark = makeAccessoryMaterial(0x1a1b22, { roughness: 0.7, metalness: 0.08 });
+
+  if (outer.id === 'neon-shell') {
+    group.add(accessoryMesh(roundedBox(0.5, 0.34, 0.3, 0.07, 2), shell, [0, 1.34, 0.015]));
+    group.add(accessoryMesh(roundedBox(0.2, 0.09, 0.34, 0.03, 2), shell, [-0.27, 1.5, 0]));
+    group.add(accessoryMesh(roundedBox(0.2, 0.09, 0.34, 0.03, 2), shell, [0.27, 1.5, 0]));
+    group.add(accessoryMesh(new THREE.BoxGeometry(0.025, 0.34, 0.02), dark, [0, 1.34, 0.172]));
+  } else if (outer.id === 'coast-overshirt') {
+    group.add(accessoryMesh(new THREE.BoxGeometry(0.18, 0.49, 0.06), shell, [-0.205, 1.33, 0.12], [0, 0, -0.1]));
+    group.add(accessoryMesh(new THREE.BoxGeometry(0.18, 0.49, 0.06), shell, [0.205, 1.33, 0.12], [0, 0, 0.1]));
+    group.add(accessoryMesh(new THREE.BoxGeometry(0.25, 0.06, 0.05), shell, [-0.1, 1.54, 0.12], [0, 0, -0.34]));
+    group.add(accessoryMesh(new THREE.BoxGeometry(0.25, 0.06, 0.05), shell, [0.1, 1.54, 0.12], [0, 0, 0.34]));
+  } else if (outer.id === 'violet-hood') {
+    group.add(accessoryMesh(roundedBox(0.54, 0.44, 0.33, 0.1, 2), shell, [0, 1.34, -0.015]));
+    group.add(accessoryMesh(new THREE.TorusGeometry(0.18, 0.055, 6, 18, Math.PI * 1.35), shell, [0, 1.57, -0.12], [0.3, 0, 0]));
+    group.add(accessoryMesh(new THREE.BoxGeometry(0.44, 0.07, 0.08), shell, [0, 1.57, 0.1]));
+  } else if (outer.id === 'orbit-harness') {
+    group.add(accessoryMesh(roundedBox(0.4, 0.24, 0.25, 0.04, 2), shell, [0, 1.39, 0.02]));
+    group.add(accessoryMesh(new THREE.BoxGeometry(0.045, 0.4, 0.028), dark, [-0.14, 1.35, 0.165], [0, 0, -0.26]));
+    group.add(accessoryMesh(new THREE.BoxGeometry(0.045, 0.4, 0.028), dark, [0.14, 1.35, 0.165], [0, 0, 0.26]));
+    group.add(accessoryMesh(roundedBox(0.16, 0.07, 0.27, 0.025, 2), shell, [-0.245, 1.51, 0]));
+    group.add(accessoryMesh(roundedBox(0.16, 0.07, 0.27, 0.025, 2), shell, [0.245, 1.51, 0]));
+  }
+  if (!group.children.length) return null;
+  model.updateMatrixWorld(true);
+  model.add(group);
+  model.updateMatrixWorld(true);
+  const chest = model.getObjectByName('Chest');
+  if (chest) chest.attach(group);
+  return group;
+}
+
+function createAccessoryRig(model, accessoryId, colorway) {
+  const accessory = getAccessory(accessoryId);
+  if (accessory.kind === 'none') return null;
+  const accent = colorway?.tint && colorway.tint !== 0xffffff ? colorway.tint : 0x62e8cf;
+  const group = new THREE.Group();
+  group.name = `WardrobeAccessory:${accessory.kind}`;
+  if (accessory.kind === 'shades') {
+    const frame = makeAccessoryMaterial(0x111116, { metalness: 0.76, roughness: 0.2 });
+    const lens = makeAccessoryMaterial(0x1a3344, { metalness: 0.34, roughness: 0.08, transparent: true, opacity: 0.82 });
+    group.add(accessoryMesh(new THREE.BoxGeometry(0.27, 0.06, 0.04), frame, [0, 1.72, 0.145]));
+    group.add(accessoryMesh(new THREE.BoxGeometry(0.1, 0.052, 0.018), lens, [-0.061, 1.72, 0.171]));
+    group.add(accessoryMesh(new THREE.BoxGeometry(0.1, 0.052, 0.018), lens, [0.061, 1.72, 0.171]));
+  } else if (accessory.kind === 'chain') {
+    const gold = makeAccessoryMaterial(0xd8ad55, { metalness: 0.92, roughness: 0.2, emissive: 0x2e1f00, emissiveIntensity: 0.12 });
+    const chain = accessoryMesh(new THREE.TorusGeometry(0.115, 0.012, 5, 16, Math.PI * 1.3), gold, [-0.02, 1.38, 0.18], [0, 0, -0.56]);
+    group.add(chain);
+  } else if (accessory.kind === 'headset') {
+    const shell = makeAccessoryMaterial(0x191a20, { metalness: 0.18, roughness: 0.52 });
+    const glow = makeAccessoryMaterial(accent, { emissive: accent, emissiveIntensity: 0.45, roughness: 0.28 });
+    group.add(accessoryMesh(new THREE.TorusGeometry(0.16, 0.012, 5, 20, Math.PI), shell, [0, 1.68, -0.005], [0, Math.PI / 2, 0]));
+    for (const side of [-1, 1]) {
+      group.add(accessoryMesh(new THREE.CylinderGeometry(0.058, 0.058, 0.035, 14), shell, [side * 0.158, 1.69, 0], [0, 0, Math.PI / 2]));
+      group.add(accessoryMesh(new THREE.TorusGeometry(0.042, 0.007, 4, 14), glow, [side * 0.178, 1.69, 0], [0, Math.PI / 2, 0]));
+    }
+  } else if (accessory.kind === 'backpack') {
+    const cloth = makeAccessoryMaterial(0x24242b, { roughness: 0.86, metalness: 0.02 });
+    const strap = makeAccessoryMaterial(accent, { roughness: 0.66, emissive: accent, emissiveIntensity: 0.12 });
+    group.add(accessoryMesh(roundedBox(0.36, 0.43, 0.16, 0.055, 2), cloth, [0, 1.22, -0.31]));
+    group.add(accessoryMesh(new THREE.BoxGeometry(0.055, 0.7, 0.018), strap, [-0.14, 1.24, 0.215], [0, 0, -0.35]));
+    group.add(accessoryMesh(new THREE.BoxGeometry(0.055, 0.7, 0.018), strap, [0.14, 1.24, 0.215], [0, 0, 0.35]));
+  } else if (accessory.kind === 'visor') {
+    const shell = makeAccessoryMaterial(0x11141a, { metalness: 0.52, roughness: 0.2 });
+    const lens = makeAccessoryMaterial(accent, {
+      transparent: true,
+      opacity: 0.62,
+      emissive: accent,
+      emissiveIntensity: 0.55,
+      roughness: 0.12,
+    });
+    group.add(accessoryMesh(roundedBox(0.3, 0.092, 0.055, 0.026, 2), shell, [0, 1.73, 0.15]));
+    group.add(accessoryMesh(new THREE.BoxGeometry(0.255, 0.054, 0.014), lens, [0, 1.73, 0.184]));
+  }
+  if (!group.children.length) return null;
+  model.updateMatrixWorld(true);
+  model.add(group);
+  model.updateMatrixWorld(true);
+  let boneName = 'head';
+  if (accessory.kind === 'chain') boneName = 'chest';
+  if (accessory.kind === 'backpack') boneName = 'chest';
+  const bone = model.getObjectByName(boneName === 'head' ? 'Head' : 'Chest') ?? model.getObjectByName('Head');
+  if (bone) {
+    bone.attach(group);
+  } else {
+    model.add(group);
+  }
+  return group;
+}
+
+function removeModelMeshes(model) {
+  const meshes = [];
+  model.traverse((child) => {
+    if (child.isMesh) meshes.push(child);
+  });
+  for (const mesh of meshes) {
+    mesh.parent?.remove(mesh);
+    mesh.geometry?.dispose?.();
+    if (Array.isArray(mesh.material)) mesh.material.forEach((material) => material?.dispose?.());
+    else mesh.material?.dispose?.();
+  }
+}
+
+function createMixedModularModel(appearance, colorway) {
+  const normalized = normalizeAppearance(appearance);
+  const baseSource = playerOutfitModels.get(normalized.top)
+    ?? playerOutfitModels.get(DEFAULT_APPEARANCE.top)
+    ?? playerOutfitModels.values().next().value;
+  if (!baseSource) return null;
+  const model = cloneSkeleton(baseSource.scene);
+  model.updateMatrixWorld(true);
+  const baseBounds = new THREE.Box3().setFromObject(model);
+  if (!baseBounds.isEmpty()) model.userData.baseBounds = baseBounds;
+  const templates = regionTemplates(model);
+  const appearanceDebug = { templates: Object.keys(templates), built: {}, added: {} };
+  removeModelMeshes(model);
+
+  const slotRegions = { head: 'head', top: 'top', bottom: 'bottom', shoes: 'shoes' };
+  for (const [slot, region] of Object.entries(slotRegions)) {
+    const sourceOutfitId = normalized[slot];
+    const source = playerOutfitModels.get(sourceOutfitId)?.scene ?? baseSource.scene;
+    const geometry = buildRegionGeometry(source, region, colorway);
+    appearanceDebug.built[slot] = Boolean(geometry);
+    const mesh = addSkinnedRegion(model, templates[region], geometry, {
+      name: `MixedAppearance:${slot}:${sourceOutfitId}`,
+      roughness: slot === 'shoes' ? 0.48 : 0.68,
+      metalness: slot === 'shoes' ? 0.08 : 0.01,
+    });
+    appearanceDebug.added[slot] = Boolean(mesh);
+  }
+  model.userData.appearanceDebug = appearanceDebug;
+
+  const outer = getOuterLayer(normalized.outer);
+  createOuterRig(model, outer, colorway);
+
+  model.updateMatrixWorld(true);
+  createAccessoryRig(model, normalized.accessory, colorway);
+  model.name = `MixedPlayer:${normalized.top}`;
+  model.traverse((child) => {
+    if (child.isMesh) {
+      child.castShadow = false;
+      child.receiveShadow = true;
+      child.frustumCulled = true;
+    }
+  });
+  return model;
+}
+
 function createPlayerActions(source, mixer, model, phaseOffset) {
   const clips = new Map();
   for (const clip of source.animations ?? []) {
@@ -553,14 +953,19 @@ function createPlayerActions(source, mixer, model, phaseOffset) {
 export function createDetailedCharacter(options = {}) {
   const isPlayer = Boolean(options.isPlayer);
   const seed = options.seed ?? Math.random();
-  const outfit = getPlayerOutfit(options.outfitId ?? (isPlayer ? DEFAULT_PLAYER_OUTFIT : PLAYER_OUTFITS[Math.floor(seed * 997) % PLAYER_OUTFITS.length].id));
+  const appearance = isPlayer ? normalizeAppearance(options.appearance ?? { outfitId: options.outfitId }) : null;
+  const outfit = getPlayerOutfit(isPlayer
+    ? appearance.top
+    : (options.outfitId ?? PLAYER_OUTFITS[Math.floor(seed * 997) % PLAYER_OUTFITS.length].id));
   const colorway = getPlayerColorway(options.colorwayId
     ?? (isPlayer ? 'original' : PLAYER_COLORWAYS[Math.floor(seed * 131) % PLAYER_COLORWAYS.length].id));
-  const variant = `${isPlayer ? 'player' : 'npc'}:${outfit.id}`;
+  const fingerprint = isPlayer ? appearanceFingerprint(appearance, colorway.id) : outfit.id;
+  const variant = `${isPlayer ? 'player' : 'npc'}:${fingerprint}`;
   const source = playerOutfitModels.get(outfit.id) ?? playerOutfitModels.values().next().value;
   if (!source) return createCharacter(options);
   const root = new THREE.Group();
-  const model = cloneSkeleton(source.scene);
+  let model = isPlayer ? createMixedModularModel(appearance, colorway) : cloneSkeleton(source.scene);
+  if (!model) return createCharacter(options);
   model.name = `DetailedCharacter:${variant}`;
   model.traverse((child) => {
     if (!child.isMesh) return;
@@ -569,9 +974,9 @@ export function createDetailedCharacter(options = {}) {
     child.frustumCulled = true;
   });
 
-  compactModularModel(model, colorway);
+  if (!isPlayer) compactModularModel(model, colorway);
   model.updateMatrixWorld(true);
-  const bounds = new THREE.Box3().setFromObject(model);
+  const bounds = model.userData.baseBounds ?? new THREE.Box3().setFromObject(model);
   const rawHeight = Math.max(0.001, bounds.max.y - bounds.min.y);
   const desiredHeight = options.characterHeight ?? (isPlayer ? 1.76 : 1.66 + (seed % 0.1));
   const scale = desiredHeight / rawHeight;
@@ -636,6 +1041,8 @@ export function createDetailedCharacter(options = {}) {
     variant,
     modular: true,
     outfitId: outfit.id,
+    appearance,
+    appearanceKey: isPlayer ? appearanceFingerprint(appearance, colorway.id) : outfit.id,
     colorwayId: colorway.id,
     phaseOffset,
     gaitPhase: phaseOffset % 1,

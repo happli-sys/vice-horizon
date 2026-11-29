@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <meta name="theme-color" content="#120d1f" />
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%230b0812'/%3E%3Cpath d='M13 15h12l7 23 8-23h11L38 51H24z' fill='%23ff4f87'/%3E%3C/svg%3E" />
-    <meta name="description" content="VICE HORIZON — 一个纯前端 Three.js 开放世界城市原型" />
+    <meta name="description" content="VICE HORIZON — 一个纯前端 Three.js 开放世界城市游戏" />
     <title>VICE HORIZON</title>
   </head>
   <body>
@@ -23,6 +23,7 @@
           </div>
           <div class="top-actions">
             <button class="icon-button" id="sound-button" type="button" aria-label="切换声音">SOUND</button>
+            <button class="icon-button" id="map-button" type="button" aria-label="打开城市地图">M 地图</button>
             <button class="icon-button" id="wardrobe-button" type="button" aria-label="打开人物衣橱">O 衣橱</button>
             <button class="icon-button" id="pose-button" type="button" aria-label="打开姿势与机位工作室">P 镜头</button>
             <button class="icon-button" id="help-button" type="button" aria-label="暂停游戏">H 帮助</button>
@@ -56,7 +57,7 @@
           <div class="map-ring"></div>
           <div class="compass n">N</div>
           <div class="map-label"><b id="map-district">SOUTH BEACH</b><span id="map-street">OCEAN DRIVE</span></div>
-          <button class="map-toggle" id="map-toggle" type="button" aria-label="展开小地图">MAP</button>
+          <button class="map-toggle" id="map-toggle" type="button" aria-label="打开城市地图">MAP</button>
         </aside>
 
         <section class="drive-hud" id="drive-hud" aria-live="polite">
@@ -135,7 +136,7 @@
           <div class="sunset-orb"></div>
           <div class="start-vignette"></div>
           <div class="start-content">
-            <p class="start-kicker">A FRONTEND OPEN-WORLD EXPERIMENT</p>
+            <p class="start-kicker">AN OPEN-WORLD NIGHT SHIFT</p>
             <h1><span>VICE</span><span>HORIZON</span></h1>
             <p class="start-sub">The city is loud. The streets are yours.</p>
             <button id="start-button" class="primary-button" type="button"><span>进入城市</span><i>→</i></button>
@@ -154,6 +155,7 @@
               <span><b>Q</b> 近战攻击</span>
               <span><b>C</b> 蹲伏 / 起身</span>
               <span><b>X</b> 切换电台</span>
+              <span><b>M</b> 城市地图 / 导航</span>
               <span><b>O</b> 人物衣橱</span>
               <span><b>P</b> 姿势 / 镜头工作室</span>
             </div>
@@ -179,11 +181,21 @@
               <button class="ghost-button" id="weather-button" type="button">天气：晴朗</button>
               <button class="ghost-button" id="weapon-button" type="button">武器：手枪</button>
               <button class="ghost-button" id="wardrobe-menu-button" type="button">人物穿搭</button>
+              <button class="ghost-button" id="map-menu-button" type="button">城市地图 / 导航</button>
               <button class="ghost-button touch-setting" id="haptic-button" type="button">震动：开启</button>
               <button class="ghost-button" id="race-button" type="button">街头竞速</button>
               <button class="ghost-button" id="save-button" type="button">保存进度</button>
               <button class="ghost-button" id="reset-button" type="button">重置进度并回到出生点</button>
             </div>
+            <section class="pause-settings" id="pause-settings" aria-label="体验设置">
+              <div class="pause-settings-head"><span class="eyebrow">EXPERIENCE</span><b>体验设置</b></div>
+              <div class="pause-settings-grid">
+                <button class="ghost-button" id="setting-subtitles" type="button">字幕：开启</button>
+                <button class="ghost-button" id="setting-shake" type="button">镜头震动：开启</button>
+                <button class="ghost-button" id="setting-motion" type="button">动态效果：开启</button>
+                <button class="ghost-button" id="setting-text" type="button">文字大小：标准</button>
+              </div>
+            </section>
             <section class="career-panel" id="career-panel" aria-label="生涯与车辆升级">
               <div class="career-head">
                 <div>
@@ -241,35 +253,114 @@
           <div class="wardrobe-glow"></div>
           <header class="wardrobe-head">
             <div>
-              <span>VICE HORIZON · PERSONAL STYLE</span>
+              <span>VICE HORIZON · PERSONAL STYLE / 2.0</span>
               <h2>WARDROBE <i>/</i> 人物衣橱</h2>
             </div>
             <button class="wardrobe-close" id="wardrobe-close" type="button">返回城市</button>
           </header>
-          <div class="wardrobe-layout">
+          <div class="wardrobe-layout wardrobe-layout-v2">
+            <aside class="wardrobe-slots" id="wardrobe-slots" aria-label="服装部位"></aside>
             <div class="wardrobe-gallery">
-              <div class="wardrobe-section-title"><span>OUTFIT SELECT</span><b id="wardrobe-count">06 LOOKS</b></div>
-              <div class="wardrobe-grid" id="wardrobe-grid"></div>
+              <div class="wardrobe-section-title">
+                <span id="wardrobe-slot-label">HEAD SELECT</span>
+                <b id="wardrobe-count">06 ITEMS</b>
+              </div>
+              <div class="wardrobe-grid wardrobe-grid-v2" id="wardrobe-grid"></div>
+              <div class="wardrobe-quick-actions">
+                <button type="button" id="wardrobe-randomize">随机搭配</button>
+                <button type="button" id="wardrobe-undo">恢复上次</button>
+                <button type="button" id="wardrobe-save-preset">保存方案</button>
+              </div>
             </div>
             <aside class="wardrobe-info">
-              <span class="wardrobe-kicker">CURRENT LOOK</span>
-              <h3 id="wardrobe-name">NEON RUNNER</h3>
-              <p id="wardrobe-copy">蓝黑机能外套与护膝，适合海岸夜巡。</p>
+              <div class="wardrobe-look-preview" id="wardrobe-preview">
+                <img id="wardrobe-preview-image" alt="当前造型预览" />
+                <div class="wardrobe-preview-badge" id="wardrobe-preview-badge">MIXED LOOK</div>
+              </div>
+              <span class="wardrobe-kicker">CURRENT SLOT</span>
+              <h3 id="wardrobe-name">PUNK WAVE</h3>
+              <p id="wardrobe-copy">红色鸡冠头与街头轮廓。</p>
               <div class="wardrobe-meta">
-                <span><em>SET</em><b id="wardrobe-set">01 / 06</b></span>
-                <span><em>STYLE</em><b id="wardrobe-style">STREET TECH</b></span>
+                <span><em>SLOT</em><b id="wardrobe-set">HEAD</b></span>
+                <span><em>LOOK</em><b id="wardrobe-style">MIXED</b></span>
                 <span><em>LICENSE</em><b>CC0</b></span>
               </div>
+              <div class="wardrobe-summary" id="wardrobe-summary"></div>
               <div class="wardrobe-colors">
                 <span class="wardrobe-kicker">COLORWAY</span>
                 <div class="wardrobe-swatches" id="wardrobe-swatches"></div>
               </div>
               <div class="wardrobe-note">
-                <b>即时换装</b>
-                <span>选择服装会立即替换角色模型，并自动保存到本机。</span>
+                <b>部位独立换装</b>
+                <span>头部、上衣、外套、下装、鞋子和配饰会立即组合到角色身上，并自动保存。</span>
               </div>
-              <div class="wardrobe-status" id="wardrobe-status" role="status">选择一套造型开始。</div>
+              <div class="wardrobe-status" id="wardrobe-status" role="status">选择服装部位开始。</div>
             </aside>
+          </div>
+        </section>
+
+        <section class="world-map-screen" id="world-map-screen" hidden aria-label="城市地图与导航">
+          <header class="world-map-head">
+            <div>
+              <span>VICE HORIZON · NAVIGATION</span>
+              <h2>CITY MAP <i>/</i> 城市地图</h2>
+            </div>
+            <button id="world-map-close" type="button" class="wardrobe-close">返回城市</button>
+          </header>
+          <div class="world-map-layout">
+            <div class="world-map-canvas-wrap">
+              <canvas id="world-map-canvas" width="1280" height="820" tabindex="0" aria-label="城市地图，点击设置导航点"></canvas>
+              <div class="world-map-hint">点击地图设置导航点</div>
+            </div>
+            <aside class="world-map-aside">
+              <div class="world-map-block">
+                <span class="wardrobe-kicker">FILTER</span>
+                <div class="world-map-filters" id="world-map-filters">
+                  <button type="button" data-map-filter="all" class="active">全部</button>
+                  <button type="button" data-map-filter="services">服务</button>
+                  <button type="button" data-map-filter="interiors">室内</button>
+                </div>
+              </div>
+              <div class="world-map-block">
+                <span class="wardrobe-kicker">WAYPOINT</span>
+                <strong id="world-map-waypoint">未设置</strong>
+                <p id="world-map-waypoint-copy">点击地图任意位置设置导航点。</p>
+                <button type="button" class="ghost-button" id="world-map-clear">清除导航点</button>
+                <button type="button" class="ghost-button" id="world-map-objective">定位当前目标</button>
+              </div>
+              <div class="world-map-block world-map-poi-block">
+                <span class="wardrobe-kicker">NEARBY POINTS</span>
+                <div id="world-map-pois" class="world-map-pois"></div>
+              </div>
+              <div class="world-map-legend">
+                <span><i class="legend-player"></i>玩家</span>
+                <span><i class="legend-objective"></i>任务</span>
+                <span><i class="legend-interior"></i>室内</span>
+                <span><i class="legend-search"></i>搜索区</span>
+              </div>
+            </aside>
+          </div>
+        </section>
+
+        <section class="interior-screen" id="interior-screen" hidden aria-label="室内空间">
+          <div class="interior-atmosphere" aria-hidden="true"><i></i><i></i><i></i></div>
+          <header class="interior-head">
+            <div>
+              <span id="interior-kicker">SAFEHOUSE / 01</span>
+              <h2 id="interior-title">THE FLAMINGO ROOM</h2>
+              <p id="interior-description">你的海岸公寓。</p>
+            </div>
+            <button id="interior-exit" type="button" class="wardrobe-close">离开室内</button>
+          </header>
+          <div class="interior-body">
+            <div class="interior-room-sign">
+              <div class="interior-decor" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+              <span>INTERIOR SPACE</span>
+              <strong id="interior-hours">营业时间 24H</strong>
+              <div class="interior-room-lines"><i></i><i></i><i></i></div>
+            </div>
+            <div class="interior-actions" id="interior-actions"></div>
+            <div class="interior-status" id="interior-status" role="status">已进入室内。</div>
           </div>
         </section>
 
@@ -347,7 +438,7 @@
           <div class="loading-logo">VH</div>
           <div class="loading-bar"><i id="loading-bar-fill"></i></div>
           <span id="loading-status">正在连接城市资源</span>
-          <small id="loading-detail">首次进入约 16 MB，其余资源会在进城后后台加载</small>
+          <small id="loading-detail">首次进入约 10 MB，其余资源会在进城后后台加载</small>
           <small class="loading-version" id="loading-version">BUILD</small>
           <button class="loading-retry" id="loading-retry" type="button" hidden>重新加载</button>
         </div>

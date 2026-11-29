@@ -2,9 +2,9 @@ const DB_NAME = 'vice-horizon';
 const DB_VERSION = 1;
 const STORE_NAME = 'saves';
 const PRIMARY_KEY = 'primary';
-const LOCAL_KEY = 'vice-horizon-save-v3';
-const LEGACY_LOCAL_KEYS = ['vice-horizon-save-v2'];
-export const SAVE_SCHEMA_VERSION = 3;
+const LOCAL_KEY = 'vice-horizon-save-v4';
+const LEGACY_LOCAL_KEYS = ['vice-horizon-save-v3', 'vice-horizon-save-v2'];
+export const SAVE_SCHEMA_VERSION = 4;
 
 function clone(value) {
   return value == null ? value : JSON.parse(JSON.stringify(value));
@@ -44,6 +44,38 @@ const migrations = {
         smg: { ammo: 24, reserve: 96 },
       },
     },
+  }),
+  3: (save) => ({
+    ...save,
+    schemaVersion: 4,
+    appearance: save.appearance ?? {
+      head: 'punk-wave',
+      top: 'neon-runner',
+      outer: 'none',
+      bottom: 'neon-runner',
+      shoes: 'neon-runner',
+      accessory: 'chain',
+    },
+    wardrobeUnlocks: save.wardrobeUnlocks ?? [
+      'outer:none',
+      'outer:neon-shell',
+      'accessory:none',
+      'accessory:shades',
+      'accessory:chain',
+    ],
+    colorwayId: save.colorwayId ?? 'original',
+    police: save.police ?? {
+      phase: save.heat?.level > 0 ? 'pursuit' : 'clear',
+      searchTimer: 0,
+      searchDuration: 0,
+      searchCenter: null,
+      lastKnown: null,
+      searchRadius: 58,
+      bustedCount: 0,
+    },
+    map: save.map ?? { waypoint: null, filter: 'all' },
+    settings: save.settings ?? {},
+    interior: save.interior ?? { lastId: null },
   }),
 };
 
