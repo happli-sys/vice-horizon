@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { clone as cloneSkeleton } from 'three/addons/utils/SkeletonUtils.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { roundedBox, choose, mergeDirectMeshes, clamp } from '../utils.js';
 import { createBlobShadow } from './shadows.js';
 
@@ -58,18 +59,82 @@ function part(parent, geometry, material, position, rotation) {
 }
 
 const CHARACTER_ASSET_BASE = `${import.meta.env.BASE_URL}assets/characters/`;
-const DETAILED_CHARACTERS = {
-  player: `${CHARACTER_ASSET_BASE}human_male_player.glb`,
-  maleCasual: `${CHARACTER_ASSET_BASE}human_male_casual.glb`,
-  maleValet: `${CHARACTER_ASSET_BASE}human_male_valet.glb`,
-  maleTourist: `${CHARACTER_ASSET_BASE}human_male_tourist.glb`,
-  femaleSummer: `${CHARACTER_ASSET_BASE}human_female_summer.glb`,
-  femaleNight: `${CHARACTER_ASSET_BASE}human_female_night.glb`,
-  femaleNeon: `${CHARACTER_ASSET_BASE}human_female_neon.glb`,
-  femaleDenim: `${CHARACTER_ASSET_BASE}human_female_denim.glb`,
-};
-const detailedCharacterModels = new Map();
-const detailedCharacterLoads = new Map();
+const PLAYER_OUTFIT_BASE = `${CHARACTER_ASSET_BASE}player/`;
+export const DEFAULT_PLAYER_OUTFIT = 'neon-runner';
+export const PLAYER_OUTFITS = [
+  {
+    id: 'neon-runner',
+    name: 'NEON RUNNER',
+    label: '霓虹跑者',
+    description: '蓝黑机能外套与护膝，适合海岸夜巡。',
+    url: `${PLAYER_OUTFIT_BASE}neon-runner.glb`,
+    preview: `${PLAYER_OUTFIT_BASE}previews/neon-runner.png`,
+    accent: '#58e7ff',
+  },
+  {
+    id: 'punk-wave',
+    name: 'PUNK WAVE',
+    label: '朋克浪潮',
+    description: '红色鸡冠头、白色背心与破洞牛仔。',
+    url: `${PLAYER_OUTFIT_BASE}punk-wave.glb`,
+    preview: `${PLAYER_OUTFIT_BASE}previews/punk-wave.png`,
+    accent: '#ff557f',
+  },
+  {
+    id: 'violet-hoodie',
+    name: 'VIOLET SIGNAL',
+    label: '紫夜卫衣',
+    description: '宽松紫色卫衣搭配短裤，轻松的街头造型。',
+    url: `${PLAYER_OUTFIT_BASE}violet-hoodie.glb`,
+    preview: `${PLAYER_OUTFIT_BASE}previews/violet-hoodie.png`,
+    accent: '#a86bff',
+  },
+  {
+    id: 'coast-casual',
+    name: 'COAST CASUAL',
+    label: '海岸休闲',
+    description: '浅色短袖、深色牛仔与红色运动鞋。',
+    url: `${PLAYER_OUTFIT_BASE}coast-casual.glb`,
+    preview: `${PLAYER_OUTFIT_BASE}previews/coast-casual.png`,
+    accent: '#ffb45f',
+  },
+  {
+    id: 'dock-worker',
+    name: 'DOCK WORKER',
+    label: '码头工装',
+    description: '耐磨工装裤、短袖和护目镜，实用主义配色。',
+    url: `${PLAYER_OUTFIT_BASE}dock-worker.glb`,
+    preview: `${PLAYER_OUTFIT_BASE}previews/dock-worker.png`,
+    accent: '#d8a34d',
+  },
+  {
+    id: 'orbit-armor',
+    name: 'ORBIT ARMOR',
+    label: '轨道装甲',
+    description: '轻量科幻装甲，带完整护具与头盔。',
+    url: `${PLAYER_OUTFIT_BASE}orbit-armor.glb`,
+    preview: `${PLAYER_OUTFIT_BASE}previews/orbit-armor.png`,
+    accent: '#62f2cf',
+  },
+];
+export const PLAYER_COLORWAYS = [
+  { id: 'original', label: '原色', tint: 0xffffff },
+  { id: 'vice', label: 'VICE 粉', tint: 0xff5a91 },
+  { id: 'aqua', label: '海风蓝', tint: 0x54dff2 },
+  { id: 'sunset', label: '落日橙', tint: 0xffb24d },
+];
+const PLAYER_OUTFIT_BY_ID = new Map(PLAYER_OUTFITS.map((outfit) => [outfit.id, outfit]));
+const PLAYER_COLORWAY_BY_ID = new Map(PLAYER_COLORWAYS.map((colorway) => [colorway.id, colorway]));
+const playerOutfitModels = new Map();
+const playerOutfitLoads = new Map();
+
+export function getPlayerOutfit(outfitId = DEFAULT_PLAYER_OUTFIT) {
+  return PLAYER_OUTFIT_BY_ID.get(outfitId) ?? PLAYER_OUTFIT_BY_ID.get(DEFAULT_PLAYER_OUTFIT);
+}
+
+export function getPlayerColorway(colorwayId = 'original') {
+  return PLAYER_COLORWAY_BY_ID.get(colorwayId) ?? PLAYER_COLORWAY_BY_ID.get('original');
+}
 
 const _parentWorldQuat = new THREE.Quaternion();
 const _inverseParentQuat = new THREE.Quaternion();
@@ -166,46 +231,43 @@ function loadCharacterModel(loader, url, timeoutMs = 7500) {
   });
 }
 
-function loadDetailedCharacter(key, timeoutMs) {
-  if (detailedCharacterModels.has(key)) return Promise.resolve(detailedCharacterModels.get(key));
-  if (detailedCharacterLoads.has(key)) return detailedCharacterLoads.get(key);
+export function loadPlayerOutfit(outfitId = DEFAULT_PLAYER_OUTFIT, timeoutMs = 15000) {
+  const outfit = getPlayerOutfit(outfitId);
+  const id = outfit.id;
+  if (playerOutfitModels.has(id)) return Promise.resolve(playerOutfitModels.get(id));
+  if (playerOutfitLoads.has(id)) return playerOutfitLoads.get(id);
   const loader = new GLTFLoader();
   loader.setMeshoptDecoder(MeshoptDecoder);
-  const promise = loadCharacterModel(loader, DETAILED_CHARACTERS[key], timeoutMs).then((gltf) => {
-    if (gltf) detailedCharacterModels.set(key, gltf);
+  const promise = loadCharacterModel(loader, outfit.url, timeoutMs).then((gltf) => {
+    if (gltf) playerOutfitModels.set(id, gltf);
     return gltf;
-  }).finally(() => detailedCharacterLoads.delete(key));
-  detailedCharacterLoads.set(key, promise);
+  }).finally(() => playerOutfitLoads.delete(id));
+  playerOutfitLoads.set(id, promise);
   return promise;
 }
 
-function preloadCharacterSet(keys, onProgress, timeoutMs) {
-  const entries = keys.filter((key) => DETAILED_CHARACTERS[key]);
+export function preloadInitialCharacters(onProgress = null, playerOutfitId = DEFAULT_PLAYER_OUTFIT) {
+  // All six modular outfits are shared by the protagonist wardrobe and the
+  // crowd, so load them together before the world creates its pedestrians.
+  const selected = getPlayerOutfit(playerOutfitId).id;
+  const ordered = [selected, ...PLAYER_OUTFITS.map((entry) => entry.id).filter((id) => id !== selected)];
   let completed = 0;
-  return Promise.all(entries.map(async (key) => {
-    await loadDetailedCharacter(key, timeoutMs);
+  const total = ordered.length;
+  return Promise.all(ordered.map(async (id) => {
+    await loadPlayerOutfit(id, 15000);
     completed += 1;
-    onProgress?.(completed, entries.length);
-  })).then(() => detailedCharacterModels);
-}
-
-export function preloadInitialCharacters(onProgress = null) {
-  // Load the player and two crowd silhouettes first. The remaining crowd
-  // variants continue in the background so a slow mobile connection cannot
-  // hold the entire game hostage.
-  return preloadCharacterSet(['player', 'maleCasual', 'femaleSummer'], onProgress, 7500);
+    onProgress?.(completed, total);
+  })).then(() => ({ crowd: playerOutfitModels, player: playerOutfitModels.get(selected) }));
 }
 
 export function preloadCrowdCharacters(onProgress = null) {
-  const remaining = Object.keys(DETAILED_CHARACTERS).filter((key) => !detailedCharacterModels.has(key));
-  return preloadCharacterSet(remaining, onProgress, 15000);
-}
-
-function pickDetailedVariant(seed) {
-  const variants = ['maleCasual', 'maleValet', 'maleTourist', 'femaleSummer', 'femaleNight', 'femaleNeon', 'femaleDenim'];
-  const available = variants.filter((key) => detailedCharacterModels.has(key));
-  const pool = available.length ? available : variants;
-  return pool[Math.floor(seed * 997) % pool.length];
+  const remaining = PLAYER_OUTFITS.map((entry) => entry.id).filter((id) => !playerOutfitModels.has(id));
+  let completed = 0;
+  return Promise.all(remaining.map(async (id) => {
+    await loadPlayerOutfit(id, 15000);
+    completed += 1;
+    onProgress?.(completed, remaining.length);
+  })).then(() => playerOutfitModels);
 }
 
 let MAT_WEAPON_VERTEX;
@@ -290,9 +352,212 @@ function createSmg() {
   return { group, flash };
 }
 
+const PLAYER_CLIP_ALIASES = {
+  Idle: 'Idle',
+  IdleTalk: 'Idle_Neutral',
+  Walk: 'Walk',
+  Jog: 'Run',
+  Sprint: 'Run',
+  Aim: 'Idle_Gun_Pointing',
+  CrouchIdle: 'Idle_Neutral',
+  CrouchWalk: 'Walk',
+  DriveLoop: 'Idle_Neutral',
+  Reload: 'Interact',
+  Shoot: 'Gun_Shoot',
+  Interact: 'Interact',
+  Hit: 'HitRecieve',
+  Death: 'Death',
+  PunchJab: 'Punch_Left',
+  PunchCross: 'Punch_Right',
+  IdleGun: 'Idle_Gun',
+};
+const PLAYER_LOOPING_ACTIONS = new Set([
+  'Idle', 'IdleTalk', 'Walk', 'Jog', 'Sprint', 'Aim', 'CrouchIdle', 'CrouchWalk', 'DriveLoop', 'IdleGun',
+]);
+const PLAYER_ACCENT_MATERIAL = /(blue|purple|red|pink|orange|green|yellow|cyan|teal)/i;
+const SOURCE_WEAPON_NODE = /(pistol|sidearm|weapon|gun)/i;
+
+function isSourceWeaponPart(object) {
+  for (let node = object; node; node = node.parent) {
+    if (SOURCE_WEAPON_NODE.test(node.name ?? '')) return true;
+  }
+  return false;
+}
+
+function mapPlayerBones(model) {
+  const raw = {};
+  model.traverse((child) => {
+    if (child.isBone) raw[child.name] = child;
+  });
+  const mapped = {
+    ...raw,
+    hips: raw.Hips ?? raw.hips,
+    spine: raw.Abdomen ?? raw.Spine ?? raw.spine,
+    chest: raw.Chest ?? raw.chest,
+    neck: raw.Neck ?? raw.neck,
+    head: raw.Head ?? raw.head,
+    shoulderL: raw.ShoulderL ?? raw['Shoulder.L'] ?? raw.clavicle_l,
+    shoulderR: raw.ShoulderR ?? raw['Shoulder.R'] ?? raw.clavicle_r,
+    upper_armL: raw.UpperArmL ?? raw['UpperArm.L'] ?? raw.upperarm_l,
+    upper_armR: raw.UpperArmR ?? raw['UpperArm.R'] ?? raw.upperarm_r,
+    forearmL: raw.LowerArmL ?? raw['LowerArm.L'] ?? raw.lowerarm_l,
+    forearmR: raw.LowerArmR ?? raw['LowerArm.R'] ?? raw.lowerarm_r,
+    handL: raw.WristL ?? raw['Wrist.L'] ?? raw.HandL ?? raw['Hand.L'] ?? raw.hand_l,
+    handR: raw.WristR ?? raw['Wrist.R'] ?? raw.HandR ?? raw['Hand.R'] ?? raw.hand_r,
+    thighL: raw.UpperLegL ?? raw['UpperLeg.L'] ?? raw.thigh_l,
+    thighR: raw.UpperLegR ?? raw['UpperLeg.R'] ?? raw.thigh_r,
+    shinL: raw.LowerLegL ?? raw['LowerLeg.L'] ?? raw.calf_l,
+    shinR: raw.LowerLegR ?? raw['LowerLeg.R'] ?? raw.calf_r,
+    footL: raw.FootL ?? raw['Foot.L'] ?? raw.foot_l,
+    footR: raw.FootR ?? raw['Foot.R'] ?? raw.foot_r,
+    'foot.L': raw.FootL ?? raw['Foot.L'] ?? raw.foot_l,
+    'foot.R': raw.FootR ?? raw['Foot.R'] ?? raw.foot_r,
+  };
+  return mapped;
+}
+
+function colorPlayerModel(model, colorway) {
+  const tint = colorway?.tint ?? 0xffffff;
+  model.traverse((child) => {
+    if (!child.isMesh) return;
+    if (isSourceWeaponPart(child)) {
+      child.visible = false;
+      return;
+    }
+    const materials = Array.isArray(child.material) ? child.material : [child.material];
+    const cloned = materials.filter(Boolean).map((material) => {
+      const next = material.clone();
+      if (tint !== 0xffffff && PLAYER_ACCENT_MATERIAL.test(material.name ?? '')) {
+        next.color.multiply(new THREE.Color(tint));
+      }
+      next.roughness = THREE.MathUtils.clamp(next.roughness ?? 0.7, 0.42, 0.9);
+      return next;
+    });
+    child.material = Array.isArray(child.material) ? cloned : cloned[0];
+  });
+}
+
+// Each Quaternius outfit exposes several material primitives. Bake their solid
+// colors into vertex colors and merge every skinned primitive into one mesh so
+// the protagonist and a street full of modular NPCs stay at one draw call each.
+function compactModularModel(model, colorway) {
+  colorPlayerModel(model, colorway);
+  const groups = new Map();
+  model.traverse((child) => {
+    if (!child.isSkinnedMesh || !child.visible || !child.geometry?.attributes?.skinIndex) return;
+    if (isSourceWeaponPart(child)) return;
+    const parent = child.parent ?? model;
+    if (!groups.has(parent)) groups.set(parent, []);
+    groups.get(parent).push(child);
+  });
+
+  const mergedMeshes = [];
+  for (const [parent, primitives] of groups) {
+    if (!primitives.length) continue;
+    const first = primitives[0];
+    const geometries = [];
+    for (const primitive of primitives) {
+      let geometry = primitive.geometry.clone();
+      if (geometry.index) geometry = geometry.toNonIndexed();
+      for (const name of Object.keys(geometry.attributes)) {
+        if (!['position', 'normal', 'skinIndex', 'skinWeight'].includes(name)) geometry.deleteAttribute(name);
+      }
+      if (!geometry.attributes.position || !geometry.attributes.skinIndex || !geometry.attributes.skinWeight) {
+        geometry.dispose();
+        continue;
+      }
+      if (!geometry.attributes.normal) geometry.computeVertexNormals();
+      geometry.morphAttributes = {};
+      const material = Array.isArray(primitive.material) ? primitive.material[0] : primitive.material;
+      const color = material?.color?.clone?.() ?? new THREE.Color(0xffffff);
+      const count = geometry.attributes.position.count;
+      const colors = new Float32Array(count * 3);
+      for (let i = 0; i < count; i += 1) {
+        colors[i * 3] = color.r;
+        colors[i * 3 + 1] = color.g;
+        colors[i * 3 + 2] = color.b;
+      }
+      geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      geometries.push(geometry);
+    }
+    if (!geometries.length) continue;
+    const mergedGeometry = geometries.length === 1 ? geometries[0] : mergeGeometries(geometries, false);
+    if (!mergedGeometry) {
+      for (const geometry of geometries) geometry.dispose();
+      continue;
+    }
+    if (geometries.length > 1) for (const geometry of geometries) geometry.dispose();
+    mergedGeometry.computeBoundingBox();
+    mergedGeometry.computeBoundingSphere();
+    const material = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.64,
+      metalness: 0.02,
+    });
+    const merged = new THREE.SkinnedMesh(mergedGeometry, material);
+    merged.name = `ModularCharacterMerged:${parent.name || mergedMeshes.length}`;
+    merged.bindMode = first.bindMode;
+    merged.position.copy(first.position);
+    merged.quaternion.copy(first.quaternion);
+    merged.scale.copy(first.scale);
+    merged.castShadow = false;
+    merged.receiveShadow = true;
+    merged.frustumCulled = true;
+    merged.bind(first.skeleton, first.bindMatrix);
+    parent.add(merged);
+    mergedMeshes.push(merged);
+    for (const primitive of primitives) {
+      primitive.parent?.remove(primitive);
+      primitive.geometry?.dispose?.();
+      if (Array.isArray(primitive.material)) primitive.material.forEach((entry) => entry?.dispose?.());
+      else primitive.material?.dispose?.();
+    }
+  }
+
+  const leftovers = [];
+  model.traverse((child) => {
+    if (child.isMesh && !child.isSkinnedMesh) leftovers.push(child);
+  });
+  for (const primitive of leftovers) {
+    primitive.parent?.remove(primitive);
+    primitive.geometry?.dispose?.();
+    if (Array.isArray(primitive.material)) primitive.material.forEach((entry) => entry?.dispose?.());
+    else primitive.material?.dispose?.();
+  }
+  return mergedMeshes;
+}
+
+function createPlayerActions(source, mixer, model, phaseOffset) {
+  const clips = new Map();
+  for (const clip of source.animations ?? []) {
+    const baseName = clip.name.includes('|') ? clip.name.split('|').pop() : clip.name;
+    if (!clips.has(baseName)) clips.set(baseName, clip);
+  }
+  const fallbackClip = clips.get('Idle') ?? clips.get('Idle_Neutral') ?? source.animations?.[0];
+  const actions = {};
+  for (const [actionName, clipName] of Object.entries(PLAYER_CLIP_ALIASES)) {
+    const clip = clips.get(clipName) ?? fallbackClip;
+    if (!clip) continue;
+    const action = mixer.clipAction(clip.clone());
+    const looping = PLAYER_LOOPING_ACTIONS.has(actionName);
+    action.enabled = true;
+    action.setEffectiveWeight(0);
+    action.setLoop(looping ? THREE.LoopRepeat : THREE.LoopOnce, looping ? Infinity : 1);
+    action.clampWhenFinished = !looping;
+    action.time = (phaseOffset % 1) * clip.duration;
+    actions[actionName] = action;
+  }
+  return actions;
+}
+
 export function createDetailedCharacter(options = {}) {
-  const variant = options.variant ?? (options.isPlayer ? 'player' : pickDetailedVariant(options.seed ?? Math.random()));
-  const source = detailedCharacterModels.get(variant);
+  const isPlayer = Boolean(options.isPlayer);
+  const seed = options.seed ?? Math.random();
+  const outfit = getPlayerOutfit(options.outfitId ?? (isPlayer ? DEFAULT_PLAYER_OUTFIT : PLAYER_OUTFITS[Math.floor(seed * 997) % PLAYER_OUTFITS.length].id));
+  const colorway = getPlayerColorway(options.colorwayId
+    ?? (isPlayer ? 'original' : PLAYER_COLORWAYS[Math.floor(seed * 131) % PLAYER_COLORWAYS.length].id));
+  const variant = `${isPlayer ? 'player' : 'npc'}:${outfit.id}`;
+  const source = playerOutfitModels.get(outfit.id) ?? playerOutfitModels.values().next().value;
   if (!source) return createCharacter(options);
   const root = new THREE.Group();
   const model = cloneSkeleton(source.scene);
@@ -303,32 +568,36 @@ export function createDetailedCharacter(options = {}) {
     child.receiveShadow = true;
     child.frustumCulled = true;
   });
-  const scale = options.height ?? (options.isPlayer ? 1.035 : 0.94 + ((options.seed ?? 0.5) % 0.12));
+
+  compactModularModel(model, colorway);
+  model.updateMatrixWorld(true);
+  const bounds = new THREE.Box3().setFromObject(model);
+  const rawHeight = Math.max(0.001, bounds.max.y - bounds.min.y);
+  const desiredHeight = options.characterHeight ?? (isPlayer ? 1.76 : 1.66 + (seed % 0.1));
+  const scale = desiredHeight / rawHeight;
+  model.position.y -= bounds.min.y;
   root.scale.setScalar(scale);
   root.add(model);
   model.updateMatrixWorld(true);
 
-  const bones = {};
-  model.traverse((child) => {
-    if (child.isBone) bones[child.name] = child;
-  });
-  const armRest = options.isPlayer ? {
+  const bones = mapPlayerBones(model);
+  const armRest = isPlayer && bones.upper_armR && bones.forearmR && bones.handR ? {
     upper_armR: captureLimbRest(bones.upper_armR, bones.forearmR),
     forearmR: captureLimbRest(bones.forearmR, bones.handR),
   } : null;
   let weapon = null;
-  if (options.isPlayer && bones.handR) {
+  if (isPlayer && bones.handR) {
     const pistol = createPistol();
     const smg = createSmg();
     const group = new THREE.Group();
     group.add(pistol.group, smg.group);
     smg.group.visible = false;
     group.visible = false;
-    group.position.set(0, 0.045, -0.015);
-    // Local hand axes vary between source rigs; this correction aligns the
-    // pistol along the forearm instead of floating sideways from the palm.
+    model.updateMatrixWorld(true);
+    const handScale = Math.max(0.001, bones.handR.getWorldScale(new THREE.Vector3()).x);
+    group.position.set(0, 0.045 / handScale, -0.015 / handScale);
     group.rotation.set(-Math.PI / 2, 0, 0);
-    group.scale.setScalar(1.05);
+    group.scale.setScalar(1.05 / handScale);
     bones.handR.add(group);
     weapon = {
       group,
@@ -338,23 +607,9 @@ export function createDetailedCharacter(options = {}) {
     };
   }
 
-  const phaseOffset = options.isPlayer ? 0 : (options.seed ?? Math.random());
+  const phaseOffset = isPlayer ? 0 : seed;
   const mixer = new THREE.AnimationMixer(model);
-  const actions = {};
-  for (const clip of source.animations) {
-    const action = mixer.clipAction(clip);
-    // Blender exports the grab action as "Interact.001". Runtime callers use
-    // the semantic name "Interact", so expose a stable alias while keeping the
-    // original clip name for tooling and debugging.
-    const actionName = clip.name === 'Interact.001' ? 'Interact' : clip.name;
-    const looping = ['Idle', 'IdleTalk', 'Walk', 'Jog', 'Sprint', 'Aim', 'CrouchIdle', 'CrouchWalk', 'DriveLoop'].includes(clip.name);
-    action.enabled = true;
-    action.setEffectiveWeight(0);
-    action.setLoop(looping ? THREE.LoopRepeat : THREE.LoopOnce, looping ? Infinity : 1);
-    action.clampWhenFinished = !looping;
-    action.time = (phaseOffset % 1) * clip.duration;
-    actions[actionName] = action;
-  }
+  const actions = createPlayerActions(source, mixer, model, phaseOffset);
 
   // The locomotion clips are sampled into one shared gait phase. Walk/Jog/
   // Sprint therefore blend without feet snapping between different phases.
@@ -369,7 +624,7 @@ export function createDetailedCharacter(options = {}) {
   const idle = actions.Idle ?? actions.Walk;
   if (idle) idle.setEffectiveWeight(1);
 
-  const blob = createBlobShadow(0.96, 0.84, 0.74);
+  const blob = createBlobShadow(isPlayer ? 0.84 : 0.96, 0.78, isPlayer ? 0.66 : 0.74);
   root.add(blob);
   root.userData.rig = {
     type: 'gltf',
@@ -379,6 +634,9 @@ export function createDetailedCharacter(options = {}) {
     currentAction: idle ?? null,
     currentName: idle ? 'Idle' : null,
     variant,
+    modular: true,
+    outfitId: outfit.id,
+    colorwayId: colorway.id,
     phaseOffset,
     gaitPhase: phaseOffset % 1,
     previousSpeed: 0,
@@ -393,14 +651,13 @@ export function createDetailedCharacter(options = {}) {
     motionLeanZ: model.rotation.z,
     lastFootContact: -1,
   };
-  addStreetAccessories(root, bones, options.seed ?? phaseOffset, Boolean(options.isPlayer));
   root.userData.character = {
-    isPlayer: Boolean(options.isPlayer),
+    isPlayer,
     walking: false,
-    height: 1.69 * scale,
+    height: desiredHeight,
     detailed: true,
   };
-  root.userData.collisionRadius = 0.33 * scale;
+  root.userData.collisionRadius = 0.34 * (desiredHeight / 1.7);
   return root;
 }
 

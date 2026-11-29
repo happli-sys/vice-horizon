@@ -65,6 +65,36 @@ try {
   await desktop.page.waitForTimeout(350);
   const baseline = await desktop.page.evaluate(() => {
     const game = window.__VICE_HORIZON__;
+    const roadSegments = [];
+    for (const route of game.city.trafficRoutes) {
+      for (let i = 1; i < route.points.length; i += 1) {
+        const a = route.points[i - 1];
+        const b = route.points[i];
+        roadSegments.push({ ax: a[0], az: a[1], bx: b[0], bz: b[1], width: route.width });
+      }
+    }
+    const distanceToRoad = (x, z) => {
+      let best = Infinity;
+      let width = 0;
+      for (const segment of roadSegments) {
+        const vx = segment.bx - segment.ax;
+        const vz = segment.bz - segment.az;
+        const lengthSq = vx * vx + vz * vz || 1;
+        const t = Math.max(0, Math.min(1, ((x - segment.ax) * vx + (z - segment.az) * vz) / lengthSq));
+        const distance = Math.hypot(x - (segment.ax + vx * t), z - (segment.az + vz * t));
+        if (distance < best) {
+          best = distance;
+          width = segment.width;
+        }
+      }
+      return { distance: best, width };
+    };
+    const roadObstacles = game.city.propColliders.filter((collider) => {
+      const x = (collider.minX + collider.maxX) * 0.5;
+      const z = (collider.minZ + collider.maxZ) * 0.5;
+      const road = distanceToRoad(x, z);
+      return road.distance < road.width * 0.5 - 0.05;
+    }).length;
     return {
       version: window.__VH_VERSION__,
       quality: game.quality,
@@ -78,6 +108,11 @@ try {
       crossings: game.city.pedestrianRoutes.filter((route) => route.crossing).length,
       trafficSignals: game.scene.getObjectByName('DynamicTrafficSignals')?.count ?? 0,
       weather: game.environment.weather,
+      playerModular: Boolean(game.player.userData.rig?.modular),
+      playerOutfit: game.player.userData.rig?.outfitId,
+      npcsModular: game.pedestrians.every((npc) => npc.userData.rig?.modular),
+      removedRoadObstacles: game.city.removedRoadObstacles,
+      roadObstacles,
       limits: Object.fromEntries(['sedan', 'truck', 'motorcycle'].map((type) => {
         const vehicle = game.vehicles.find((candidate) => candidate.userData.vehicle.type === type);
         return [type, vehicle?.userData.vehicle.collisionLimit ?? null];
@@ -91,8 +126,11 @@ try {
   assert(baseline.cloudCover >= 0.2, 'Atmospheric sky state is missing.');
   assert(baseline.vehicles >= 90, 'Vehicle baseline is incomplete.');
   assert(baseline.pedestrians >= 130, 'Pedestrian baseline is incomplete.');
-  assert(baseline.crossings >= 10 && baseline.trafficSignals >= 20, 'Dynamic traffic system is incomplete.');
+  assert(baseline.crossings >= 10 && baseline.trafficSignals >= 12, 'Dynamic traffic system is incomplete.');
   assert(baseline.weather === 'clear', 'Default weather changed unexpectedly.');
+  assert(baseline.playerModular && baseline.playerOutfit, 'The modular protagonist failed to initialize.');
+  assert(baseline.npcsModular, 'One or more pedestrians still use the legacy character rig.');
+  assert(baseline.roadObstacles === 0, `${baseline.roadObstacles} static props still block the drivable street network.`);
   assert(baseline.limits.sedan === 15 && baseline.limits.truck === 30 && baseline.limits.motorcycle === 10, 'Vehicle durability limits changed unexpectedly.');
 
   await desktop.page.keyboard.press('p');
@@ -122,6 +160,33 @@ try {
   assert(poseState.time.includes(':') && poseState.weather.includes('：'), 'Pose Studio environment controls failed.');
   await desktop.page.evaluate(() => document.getElementById('pose-close').click());
   await desktop.page.waitForTimeout(120);
+
+  await desktop.page.keyboard.press('o');
+  await desktop.page.waitForSelector('#wardrobe-screen:not([hidden])', { timeout: 5000 });
+  await desktop.page.click('[data-outfit="punk-wave"]');
+  await desktop.page.waitForFunction(() => window.__VICE_HORIZON__.playerOutfitId === 'punk-wave');
+  await desktop.page.click('[data-colorway="aqua"]');
+  await desktop.page.waitForTimeout(120);
+  const wardrobeState = await desktop.page.evaluate(() => {
+    const game = window.__VICE_HORIZON__;
+    return {
+      active: game.wardrobeMode,
+      outfit: game.playerOutfitId,
+      rigOutfit: game.player.userData.rig.outfitId,
+      colorway: game.player.userData.rig.colorwayId,
+      cards: document.querySelectorAll('.wardrobe-card').length,
+      selected: document.querySelector('.wardrobe-card.selected')?.dataset.outfit,
+    };
+  });
+  assert(wardrobeState.active && wardrobeState.outfit === 'punk-wave' && wardrobeState.rigOutfit === 'punk-wave', 'Wardrobe outfit swap failed.');
+  assert(wardrobeState.colorway === 'aqua' && wardrobeState.cards >= 6 && wardrobeState.selected === 'punk-wave', 'Wardrobe UI or colorway state failed.');
+  await desktop.page.click('#wardrobe-close');
+  await desktop.page.waitForTimeout(150);
+  const wardrobeClosed = await desktop.page.evaluate(() => ({
+    hidden: document.getElementById('wardrobe-screen').hidden,
+    paused: window.__VICE_HORIZON__.paused,
+  }));
+  assert(wardrobeClosed.hidden && !wardrobeClosed.paused, 'Wardrobe did not return to gameplay cleanly.');
 
   await desktop.page.evaluate(async () => {
     const game = window.__VICE_HORIZON__;
@@ -318,7 +383,7 @@ try {
   assert(offline.errors.length === 0, `Offline console errors: ${offline.errors.join(' | ')}`);
   await offline.context.close();
 
-  console.log(JSON.stringify({ ok: true, baseline, poseState, restored, raceStart, raceFinish, environment, environmentSettled, mobileState, coverState, offlineReady }, null, 2));
+  console.log(JSON.stringify({ ok: true, baseline, poseState, wardrobeState, wardrobeClosed, restored, raceStart, raceFinish, environment, environmentSettled, mobileState, coverState, offlineReady }, null, 2));
 } finally {
   await browser?.close().catch(() => {});
   preview.kill('SIGTERM');

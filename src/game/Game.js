@@ -4,7 +4,7 @@ import { RenderPipeline } from '../render/RenderPipeline.js';
 import { createRealCity } from '../world/realCity.js';
 import { PoseStudio } from './PoseStudio.js';
 import { createVehicle, updateVehicleVisual, setVehicleDoorOpen, upgradeHeroVehicle, vehicleTypeForArea, VEHICLE_CONFIGS } from '../world/vehicles.js';
-import { createCharacter, createDetailedCharacter, animateCharacter, playCharacterAction, cancelCharacterAction, poseCharacterReach, preloadInitialCharacters, preloadCrowdCharacters } from '../world/characters.js';
+import { createCharacter, createDetailedCharacter, animateCharacter, playCharacterAction, cancelCharacterAction, poseCharacterReach, preloadInitialCharacters, preloadCrowdCharacters, loadPlayerOutfit, getPlayerOutfit, PLAYER_OUTFITS, PLAYER_COLORWAYS, DEFAULT_PLAYER_OUTFIT } from '../world/characters.js';
 import { createVehicleEffects } from '../world/effects.js';
 import { initBlobShadowSystem, releaseBlobShadows, updateBlobShadows } from '../world/shadows.js';
 import { MAT } from '../world/materials.js';
@@ -39,6 +39,8 @@ const CAR_COLORS = [0xa91f38, 0x1f5d78, 0xd8d3ca, 0x26364d, 0x8f3b2f, 0x3e6757, 
 const PLAYER_WALK_SPEED = 2.55;
 const PLAYER_RUN_SPEED = 9.6;
 const HAPTICS_STORAGE_KEY = 'vice-horizon-haptics-v1';
+const PLAYER_OUTFIT_STORAGE_KEY = 'vice-horizon-player-outfit-v1';
+const PLAYER_COLORWAY_STORAGE_KEY = 'vice-horizon-player-colorway-v1';
 const PLAYER_CHARACTER_OPTIONS = {
   isPlayer: true,
   seed: 0.33,
@@ -364,6 +366,12 @@ export class Game {
     this.drivingColliderIndex = null;
     this.poseStudio = null;
     this.studioMode = false;
+    this.wardrobeMode = false;
+    this.playerOutfitId = getPlayerOutfit(this.readSetting(PLAYER_OUTFIT_STORAGE_KEY) ?? DEFAULT_PLAYER_OUTFIT).id;
+    this.playerColorwayId = PLAYER_COLORWAYS.some((entry) => entry.id === this.readSetting(PLAYER_COLORWAY_STORAGE_KEY))
+      ? this.readSetting(PLAYER_COLORWAY_STORAGE_KEY)
+      : 'original';
+    this.wardrobeBusy = false;
   }
 
   readSetting(key) {
@@ -1153,7 +1161,7 @@ export class Game {
     const charactersPromise = preloadInitialCharacters((loaded, total) => {
       const percent = 8 + (loaded / Math.max(1, total)) * 42;
       this.setLoadingProgress(percent, '正在下载初始角色', `${loaded} / ${total} 个模型已完成`);
-    });
+    }, this.playerOutfitId);
     const environmentPromise = this.createEnvironment();
     this.setLoadingProgress(54, '正在准备城市材质', '加载道路、建筑与海岸纹理');
     const worldPromise = this.createWorld((loaded, total) => {
@@ -1314,7 +1322,11 @@ export class Game {
     this.drivingColliderIndex = this.buildColliderIndex(this.drivingColliders);
     this.cameraColliderIndex = this.buildBoxIndex(this.city.collisionBoxes, 96);
     await characterPromise;
-    this.player = createDetailedCharacter(PLAYER_CHARACTER_OPTIONS);
+    this.player = createDetailedCharacter({
+      ...PLAYER_CHARACTER_OPTIONS,
+      outfitId: this.playerOutfitId,
+      colorwayId: this.playerColorwayId,
+    });
     this.player.position.copy(this.city.spawn);
     this.player.position.y = this.city.getGroundHeight(this.city.spawn.x, this.city.spawn.z);
     this.player.rotation.y = this.city.spawnYaw;
@@ -1610,7 +1622,7 @@ export class Game {
         const sample = samplePath(route.points, progress);
         const npc = createDetailedCharacter({
           seed: this.rng(),
-          height: 0.93 + this.rng() * 0.1,
+          modular: true,
         });
         npc.position.set(sample.x + randRange(this.rng, -0.7, 0.7), this.city.getGroundHeight(sample.x, sample.z), sample.z + randRange(this.rng, -0.7, 0.7));
         npc.rotation.y = sample.yaw + (direction < 0 ? Math.PI : 0);
@@ -1657,7 +1669,7 @@ export class Game {
         const stationary = index % 4 === 3;
         const npc = createDetailedCharacter({
           seed: 0.12 + index * 0.19,
-          height: 0.94 + (index % 3) * 0.035,
+          modular: true,
           idleStyle: stationary ? (index % 2 ? 'phone' : 'lookout') : 'natural',
         });
         npc.position.set(x, this.city.getGroundHeight(x, z), z);
@@ -1697,7 +1709,7 @@ export class Game {
         new THREE.Vector3(cx + half, 0, cz + half),
         new THREE.Vector3(cx - half, 0, cz + half),
       ];
-      const npc = createDetailedCharacter({ seed: this.rng(), height: 0.94 + this.rng() * 0.12 });
+      const npc = createDetailedCharacter({ seed: this.rng(), modular: true });
       const start = Math.floor(this.rng() * 4);
       const point = points[start];
       npc.position.set(point.x + randRange(this.rng, -1.5, 1.5), 0.25, point.z + randRange(this.rng, -1.5, 1.5));
@@ -2367,6 +2379,9 @@ export class Game {
       'career-xp-fill', 'career-ledger', 'service-medical', 'service-armor', 'service-ammo', 'service-repair',
       'upgrade-engine', 'upgrade-tires', 'upgrade-brakes', 'race-hud', 'race-status', 'race-time', 'race-checkpoint',
       'race-place', 'race-button', 'time-button', 'weather-button', 'weapon-button', 'quality-status',
+      'wardrobe-button', 'wardrobe-menu-button', 'wardrobe-screen', 'wardrobe-close', 'wardrobe-grid',
+      'wardrobe-count', 'wardrobe-name', 'wardrobe-copy', 'wardrobe-set', 'wardrobe-style', 'wardrobe-swatches',
+      'wardrobe-status',
     ];
     ids.forEach((id) => {
       this.ui[id] = document.getElementById(id);
@@ -2405,8 +2420,20 @@ export class Game {
     this.ui['upgrade-tires'].addEventListener('click', () => this.purchaseUpgrade('tires'));
     this.ui['upgrade-brakes'].addEventListener('click', () => this.purchaseUpgrade('brakes'));
     this.ui['help-button'].addEventListener('click', () => this.setPaused(true));
+    this.ui['wardrobe-button'].addEventListener('click', () => this.toggleWardrobe());
+    this.ui['wardrobe-menu-button'].addEventListener('click', () => this.toggleWardrobe(true));
+    this.ui['wardrobe-close'].addEventListener('click', () => this.toggleWardrobe(false));
+    this.ui['wardrobe-grid'].addEventListener('click', (event) => {
+      const card = event.target.closest?.('[data-outfit]');
+      if (card) this.applyPlayerOutfit(card.dataset.outfit);
+    });
+    this.ui['wardrobe-swatches'].addEventListener('click', (event) => {
+      const swatch = event.target.closest?.('[data-colorway]');
+      if (swatch) this.applyPlayerColorway(swatch.dataset.colorway);
+    });
     document.getElementById('pose-button')?.addEventListener('click', () => this.togglePoseStudio());
     this.ui['sound-button'].addEventListener('click', () => this.toggleMute());
+    this.renderWardrobe();
     this.updateQualityButton();
     this.updateHapticsButton();
     this.environment.updateHud(true);
@@ -2415,10 +2442,130 @@ export class Game {
     this.updateActionLabels();
   }
 
+  setWardrobeStatus(message, error = false) {
+    const node = this.ui['wardrobe-status'];
+    if (!node) return;
+    node.textContent = message;
+    node.classList.toggle('error', error);
+  }
+
+  renderWardrobe() {
+    const grid = this.ui['wardrobe-grid'];
+    if (!grid) return;
+    const outfit = getPlayerOutfit(this.playerOutfitId);
+    grid.innerHTML = PLAYER_OUTFITS.map((entry, index) => `
+      <button class="wardrobe-card${entry.id === this.playerOutfitId ? ' selected' : ''}" type="button" data-outfit="${entry.id}" style="--card-accent:${entry.accent}">
+        <img src="${entry.preview}" alt="${entry.label}" loading="lazy" />
+        <span class="wardrobe-card-meta"><b>${entry.name}</b><span>${String(index + 1).padStart(2, '0')}</span></span>
+      </button>
+    `).join('');
+    this.ui['wardrobe-count'].textContent = `${String(PLAYER_OUTFITS.length).padStart(2, '0')} LOOKS`;
+    this.ui['wardrobe-name'].textContent = outfit.name;
+    this.ui['wardrobe-copy'].textContent = outfit.description;
+    const index = PLAYER_OUTFITS.findIndex((entry) => entry.id === outfit.id);
+    this.ui['wardrobe-set'].textContent = `${String(index + 1).padStart(2, '0')} / ${String(PLAYER_OUTFITS.length).padStart(2, '0')}`;
+    this.ui['wardrobe-style'].textContent = outfit.name;
+    const swatches = this.ui['wardrobe-swatches'];
+    swatches.innerHTML = PLAYER_COLORWAYS.map((colorway) => `
+      <button class="wardrobe-swatch${colorway.id === this.playerColorwayId ? ' selected' : ''}" type="button" data-colorway="${colorway.id}" aria-label="${colorway.label}" title="${colorway.label}" style="--swatch:#${colorway.tint.toString(16).padStart(6, '0')}"></button>
+    `).join('');
+  }
+
+  rebuildPlayerAppearance() {
+    if (!this.player) return false;
+    const previous = this.player;
+    const next = createDetailedCharacter({
+      ...PLAYER_CHARACTER_OPTIONS,
+      outfitId: this.playerOutfitId,
+      colorwayId: this.playerColorwayId,
+    });
+    if (next.userData.rig?.type !== 'gltf') return false;
+    next.position.copy(previous.position);
+    next.rotation.copy(previous.rotation);
+    next.rotation.order = previous.rotation.order;
+    next.visible = previous.visible;
+    this.scene.add(next);
+    releaseBlobShadows(previous);
+    this.scene.remove(previous);
+    this.player = next;
+    if (this.weapon.equipped) {
+      const rig = this.player.userData.rig;
+      if (rig?.weapon) rig.weapon.group.visible = true;
+    }
+    this.syncWeaponVisual();
+    return true;
+  }
+
+  async applyPlayerOutfit(outfitId) {
+    if (this.wardrobeBusy) return;
+    const outfit = getPlayerOutfit(outfitId);
+    this.wardrobeBusy = true;
+    const card = this.ui['wardrobe-grid']?.querySelector(`[data-outfit="${outfit.id}"]`);
+    card?.classList.add('loading');
+    this.setWardrobeStatus(`正在载入 ${outfit.name}…`);
+    const source = await loadPlayerOutfit(outfit.id).catch(() => null);
+    if (!source) {
+      card?.classList.remove('loading');
+      this.wardrobeBusy = false;
+      this.setWardrobeStatus('服装载入失败，请检查网络后重试。', true);
+      return;
+    }
+    this.playerOutfitId = outfit.id;
+    this.writeSetting(PLAYER_OUTFIT_STORAGE_KEY, outfit.id);
+    const applied = this.rebuildPlayerAppearance();
+    this.wardrobeBusy = false;
+    this.renderWardrobe();
+    this.setWardrobeStatus(applied ? `${outfit.name} 已装备 · 自动保存` : '造型已保存，进入城市后生效');
+    this.audio.tone(520, 0.08, 'triangle', 0.025);
+    this.scheduleSave('outfit', 120);
+  }
+
+  applyPlayerColorway(colorwayId) {
+    const colorway = PLAYER_COLORWAYS.find((entry) => entry.id === colorwayId) ?? PLAYER_COLORWAYS[0];
+    if (colorway.id === this.playerColorwayId) return;
+    this.playerColorwayId = colorway.id;
+    this.writeSetting(PLAYER_COLORWAY_STORAGE_KEY, colorway.id);
+    const applied = this.rebuildPlayerAppearance();
+    this.renderWardrobe();
+    this.setWardrobeStatus(applied ? `${colorway.label} 已应用 · 自动保存` : '配色已保存');
+    this.audio.tone(430, 0.06, 'triangle', 0.02);
+  }
+
+  toggleWardrobe(force = null) {
+    if (!this.started) return;
+    const active = force ?? !this.wardrobeMode;
+    if (active === this.wardrobeMode) return;
+    if (active) {
+      if (this.studioMode) this.togglePoseStudio(false);
+      if (!this.paused) this.setPaused(true);
+      this.wardrobeMode = true;
+      this.ui['pause-screen'].hidden = true;
+      this.ui['wardrobe-screen'].hidden = false;
+      this.renderWardrobe();
+      this.setWardrobeStatus(`当前造型：${getPlayerOutfit(this.playerOutfitId).label}`);
+      this.keys = {};
+      this.resetTouchInputs();
+      if (!this.isMobile && document.pointerLockElement) document.exitPointerLock();
+      return;
+    }
+    this.wardrobeMode = false;
+    this.ui['wardrobe-screen'].hidden = true;
+    this.setPaused(false);
+  }
+
   setupInput() {
     window.addEventListener('keydown', (event) => {
       if (!this.started) return;
       if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.code)) event.preventDefault();
+      if (event.code === 'KeyO' && !event.repeat && !this.studioMode) {
+        event.preventDefault();
+        this.toggleWardrobe();
+        return;
+      }
+      if (this.wardrobeMode) {
+        if (event.code === 'Escape' && !event.repeat) this.toggleWardrobe(false);
+        return;
+      }
       if (event.code === 'KeyP' && !event.repeat && !this.paused) {
         event.preventDefault();
         this.togglePoseStudio();
@@ -3329,7 +3476,7 @@ export class Game {
   ejectDriver(car, options = {}) {
     car.userData.driverEjected = true;
     if (car.userData.vehicle.driver) car.userData.vehicle.driver.visible = false;
-    const npc = createDetailedCharacter({ seed: this.rng(), height: 0.94 + this.rng() * 0.1 });
+    const npc = createDetailedCharacter({ seed: this.rng(), modular: true });
     const right = new THREE.Vector3(Math.cos(car.rotation.y), 0, -Math.sin(car.rotation.y));
     const forward = new THREE.Vector3(Math.sin(car.rotation.y), 0, Math.cos(car.rotation.y));
     const side = right.clone().multiplyScalar(options.side ?? 1);
@@ -5537,7 +5684,11 @@ export class Game {
       return false;
     }
     const previous = this.player;
-    const upgraded = createDetailedCharacter(PLAYER_CHARACTER_OPTIONS);
+    const upgraded = createDetailedCharacter({
+      ...PLAYER_CHARACTER_OPTIONS,
+      outfitId: this.playerOutfitId,
+      colorwayId: this.playerColorwayId,
+    });
     if (upgraded.userData.rig?.type !== 'gltf') return false;
     upgraded.position.copy(previous.position);
     upgraded.rotation.copy(previous.rotation);

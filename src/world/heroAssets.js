@@ -77,6 +77,32 @@ function cylinder(parent, radiusTop, radiusBottom, height, segments, mat, x, y, 
   return mesh(parent, new THREE.CylinderGeometry(radiusTop, radiusBottom, height, segments), mat, x, y, z, rotation);
 }
 
+function pointDistanceToPolyline(points, x, z) {
+  let best = Infinity;
+  for (let i = 1; i < points.length; i += 1) {
+    const ax = points[i - 1][0];
+    const az = points[i - 1][1];
+    const bx = points[i][0];
+    const bz = points[i][1];
+    const vx = bx - ax;
+    const vz = bz - az;
+    const lengthSq = vx * vx + vz * vz || 1;
+    const t = Math.max(0, Math.min(1, ((x - ax) * vx + (z - az) * vz) / lengthSq));
+    const dx = x - (ax + vx * t);
+    const dz = z - (az + vz * t);
+    best = Math.min(best, dx * dx + dz * dz);
+  }
+  return Math.sqrt(best);
+}
+
+function clearOfRoads(roads, x, z, clearance = 0.9) {
+  for (const road of roads) {
+    if (!road.p || road.p.length < 2) continue;
+    if (pointDistanceToPolyline(road.p, x, z) < Math.max(2.5, Number(road.w) || 8) * 0.5 + clearance) return false;
+  }
+  return true;
+}
+
 function collider(propColliders, x, z, halfX, halfZ, height) {
   propColliders.push({ minX: x - halfX, maxX: x + halfX, minZ: z - halfZ, maxZ: z + halfZ, height });
 }
@@ -459,6 +485,7 @@ export function createStreetDressing(parent, data, propColliders) {
     const offset = main.w * 0.5 + 5.35;
     const x = sample.x + nx * side * offset;
     const z = sample.z + nz * side * offset;
+    if (!clearOfRoads(roads, x, z, 1.0)) continue;
     const yaw = sample.yaw + (side > 0 ? Math.PI / 2 : -Math.PI / 2);
     switch (count % 6) {
       case 0: addBikeRack(group, x, z, yaw, propColliders); break;
@@ -473,8 +500,8 @@ export function createStreetDressing(parent, data, propColliders) {
 
   // Promenade furniture is offset toward the beach and stays low-profile.
   for (let z = -220; z <= 620; z += 64) {
-    addBench(group, 768.5, z, Math.PI / 2, propColliders);
-    if ((Math.round(z) / 64) % 3 === 0) addBeachShower(group, 774, z + 18, propColliders);
+    if (clearOfRoads(roads, 768.5, z, 1.0)) addBench(group, 768.5, z, Math.PI / 2, propColliders);
+    if ((Math.round(z) / 64) % 3 === 0 && clearOfRoads(roads, 774, z + 18, 1.0)) addBeachShower(group, 774, z + 18, propColliders);
   }
 }
 
@@ -527,16 +554,6 @@ export function createModularIntersections(parent, data, propColliders) {
       const pz = sz * (joint.width * 0.5 + 1.35);
       const pad = mesh(center, new THREE.BoxGeometry(1.35, 0.035, 0.78), M.tactile(), px, 0.018, pz, [0, joint.crossYaw - joint.mainYaw, 0]);
       pad.castShadow = false;
-      if (index < 8) {
-        const bollard = new THREE.Group();
-        bollard.position.set(px, 0, pz);
-        center.add(bollard);
-        cylinder(bollard, 0.09, 0.11, 0.78, 8, M.darkMetal(), 0, 0.39, 0);
-        mesh(bollard, new THREE.SphereGeometry(0.11, 8, 6), index % 2 ? M.neonCyan() : M.neonPink(), 0, 0.82, 0);
-        const bx = joint.x + Math.cos(joint.mainYaw) * px + Math.sin(joint.mainYaw) * pz;
-        const bz = joint.z - Math.sin(joint.mainYaw) * px + Math.cos(joint.mainYaw) * pz;
-        collider(propColliders, bx, bz, 0.14, 0.14, 0.95);
-      }
     }
   });
 }

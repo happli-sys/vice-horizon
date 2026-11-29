@@ -406,6 +406,47 @@ function samplePolyline(points, distance) {
   return { x: points[0][0], z: points[0][1], yaw: 0, index: 1 };
 }
 
+function distanceToPolyline(points, x, z) {
+  let best = Infinity;
+  for (let i = 1; i < points.length; i += 1) {
+    const ax = points[i - 1][0];
+    const az = points[i - 1][1];
+    const bx = points[i][0];
+    const bz = points[i][1];
+    const vx = bx - ax;
+    const vz = bz - az;
+    const lengthSq = vx * vx + vz * vz || 1;
+    const t = Math.max(0, Math.min(1, ((x - ax) * vx + (z - az) * vz) / lengthSq));
+    const dx = x - (ax + vx * t);
+    const dz = z - (az + vz * t);
+    best = Math.min(best, dx * dx + dz * dz);
+  }
+  return Math.sqrt(best);
+}
+
+function isRoadClear(roads, x, z, clearance = 0.8) {
+  for (const road of roads) {
+    if (!road.p || road.p.length < 2) continue;
+    const halfWidth = Math.max(2.5, Number(road.w) || 8) * 0.5;
+    if (distanceToPolyline(road.p, x, z) < halfWidth + clearance) return false;
+  }
+  return true;
+}
+
+function pruneRoadObstacles(propColliders, roads) {
+  let write = 0;
+  for (const collider of propColliders) {
+    const x = (collider.minX + collider.maxX) * 0.5;
+    const z = (collider.minZ + collider.maxZ) * 0.5;
+    if (!isRoadClear(roads, x, z, 0.9)) continue;
+    propColliders[write] = collider;
+    write += 1;
+  }
+  const removed = propColliders.length - write;
+  propColliders.length = write;
+  return removed;
+}
+
 function signedArea(points) {
   let area = 0;
   for (let i = 0; i < points.length; i += 1) {
@@ -1912,6 +1953,7 @@ function addStreetFurniture(parent, roads, propColliders) {
       const sample = samplePolyline(road.p, distance);
       const east = offsetPolyline(road.p, road.w * 0.5 + 5.6);
       const point = samplePolyline(east, distance);
+      if (!isRoadClear(roads, point.x, point.z, 0.9)) continue;
       if (count % 3 === 0) createStreetLight(parent, point.x, point.z, sample.yaw + Math.PI / 2, propColliders);
       count += 1;
       if (count > 210) return;
@@ -1939,6 +1981,7 @@ function createSidewalkDetails(parent, roads, propColliders) {
       const side = count % 2 === 0 ? 1 : -1;
       const x = sample.x + nx * side * (road.w * 0.5 + 5.45);
       const z = sample.z + nz * side * (road.w * 0.5 + 5.45);
+      if (!isRoadClear(roads, x, z, 0.9)) continue;
       const group = new THREE.Group();
       group.position.set(x, 0.16, z);
       group.rotation.y = sample.yaw + rand() * 0.4;
@@ -2071,8 +2114,10 @@ function createPostcardPromenade(parent, data, propColliders) {
       if (sample.z < -245 || sample.z > 235) continue;
       const resortSide = sample.x + road.w * 0.5 + 2.1;
       const rng = mulberry32(0x0cea4 + palmIndex * 97 + Math.round(sample.z));
-      createPalm(parent, resortSide + (rng() - 0.5) * 0.6, sample.z, 0x51a00 + palmIndex * 131, 0.82 + rng() * 0.28);
-      propColliders.push({ minX: resortSide - 0.48, maxX: resortSide + 0.48, minZ: sample.z - 0.48, maxZ: sample.z + 0.48, height: 6.5 });
+      const palmX = resortSide + (rng() - 0.5) * 0.6;
+      if (!isRoadClear(data.roads, palmX, sample.z, 0.9)) continue;
+      createPalm(parent, palmX, sample.z, 0x51a00 + palmIndex * 131, 0.82 + rng() * 0.28);
+      propColliders.push({ minX: palmX - 0.48, maxX: palmX + 0.48, minZ: sample.z - 0.48, maxZ: sample.z + 0.48, height: 6.5 });
       palmIndex += 1;
     }
   }
@@ -2086,6 +2131,7 @@ function createPostcardPromenade(parent, data, propColliders) {
       const sample = samplePolyline(main.p, distance);
       if (sample.z < -82 || sample.z > 74) continue;
       const hotelSide = sample.x - main.w * 0.5 - 3.15;
+      if (!isRoadClear(data.roads, hotelSide, sample.z, 3.1)) continue;
       createCafeCluster(parent, hotelSide, sample.z, sample.yaw, 0xca7e + cafeIndex * 47, propColliders);
       cafeIndex += 1;
     }
@@ -2104,24 +2150,7 @@ function createPostcardPromenade(parent, data, propColliders) {
     }
   }
 
-  // A handful of sculpted agave planters adds the layers of landscape detail
-  // that disappear in a car game when every sidewalk is a bare slab.
-  for (let i = 0; i < 18; i += 1) {
-    const z = -180 + i * 22;
-    const x = 594 + Math.sin(i * 1.7) * 2.4 - z * 0.015;
-    const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.48, 0.38, 0.58, 12), planterMat);
-    pot.position.set(x, 0.44, z);
-    pot.castShadow = true;
-    parent.add(pot);
-    for (let leaf = 0; leaf < 7; leaf += 1) {
-      const blade = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.95 + (leaf % 3) * 0.12, 5), planterLeafMat);
-      const angle = (leaf / 7) * Math.PI * 2;
-      blade.position.set(x + Math.cos(angle) * 0.21, 1.05, z + Math.sin(angle) * 0.21);
-      blade.rotation.set(Math.sin(angle) * 0.48, angle, Math.cos(angle) * 0.48);
-      parent.add(blade);
-    }
-    propColliders.push({ minX: x - 0.52, maxX: x + 0.52, minZ: z - 0.52, maxZ: z + 0.52, height: 1.8 });
-  }
+
 }
 
 function createReflectionTexture() {
@@ -2333,6 +2362,7 @@ function createStreetSigns(parent, roads, propColliders) {
     const side = index % 2 === 0 ? 1 : -1;
     const x = sample.x + nx * side * (road.w * 0.5 + 4.9);
     const z = sample.z + nz * side * (road.w * 0.5 + 4.9);
+    if (!isRoadClear(roads, x, z, 0.9)) return;
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.06, 3.0, 7), MAT.pole());
     pole.position.set(x, 1.5, z);
     group.add(pole);
@@ -2392,6 +2422,7 @@ function createTransitShelters(parent, roads, propColliders) {
       const side = count % 2 ? 1 : -1;
       const x = sample.x + nx * side * (road.w * 0.5 + 2.5);
       const z = sample.z + nz * side * (road.w * 0.5 + 2.5);
+      if (!isRoadClear(roads, x, z, 2.2)) continue;
       const group = new THREE.Group();
       group.position.set(x, 0.16, z);
       group.rotation.y = sample.yaw;
@@ -2452,6 +2483,7 @@ function createStreetTrees(parent, roads, propColliders) {
       const side = count % 2 === 0 ? 1 : -1;
       const x = sample.x + nx * side * (road.w * 0.5 + 5.3);
       const z = sample.z + nz * side * (road.w * 0.5 + 5.3);
+      if (!isRoadClear(roads, x, z, 0.9)) continue;
       const group = new THREE.Group();
       group.position.set(x, 0.1, z);
       grand: {
@@ -2486,9 +2518,16 @@ function createTrafficLights(parent, roads, propColliders) {
     const length = polylineLength(road.p);
     if (length < 60) continue;
     const sample = samplePolyline(road.p, Math.min(length * 0.55, 120));
+    const nx = Math.cos(sample.yaw);
+    const nz = -Math.sin(sample.yaw);
+    const side = (Number(road.id) || 0) % 2 === 0 ? 1 : -1;
+    const poleX = sample.x + nx * side * (road.w * 0.5 + 1.65);
+    const poleZ = sample.z + nz * side * (road.w * 0.5 + 1.65);
+    if (!isRoadClear(roads, poleX, poleZ, 0.7)) continue;
+    const mastYaw = sample.yaw + (side > 0 ? Math.PI : 0);
     const group = new THREE.Group();
-    group.position.set(sample.x, 0.16, sample.z);
-    group.rotation.y = sample.yaw;
+    group.position.set(poleX, 0.16, poleZ);
+    group.rotation.y = mastYaw;
     parent.add(group);
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.11, 5.1, 8), MAT.pole());
     pole.position.y = 2.55;
@@ -2504,15 +2543,15 @@ function createTrafficLights(parent, roads, propColliders) {
     }
     mergeStaticGroup(group);
     const axis = Math.abs(Math.sin(sample.yaw)) > Math.abs(Math.cos(sample.yaw)) ? 'z' : 'x';
-    const lampOffset = new THREE.Vector3(1.25, 4.78, 0.18).applyAxisAngle(new THREE.Vector3(0, 1, 0), sample.yaw);
+    const lampOffset = new THREE.Vector3(1.25, 4.78, 0.18).applyAxisAngle(new THREE.Vector3(0, 1, 0), mastYaw);
     signalSpecs.push({
-      x: sample.x + lampOffset.x,
+      x: poleX + lampOffset.x,
       y: lampOffset.y,
-      z: sample.z + lampOffset.z,
+      z: poleZ + lampOffset.z,
       axis,
       intersection: axis === 'z' ? sample.x : sample.z,
     });
-    propColliders.push({ minX: sample.x - 0.25, maxX: sample.x + 0.25, minZ: sample.z - 0.25, maxZ: sample.z + 0.25, height: 5.3 });
+    propColliders.push({ minX: poleX - 0.25, maxX: poleX + 0.25, minZ: poleZ - 0.25, maxZ: poleZ + 0.25, height: 5.3 });
   }
   const signalMesh = new THREE.InstancedMesh(
     new THREE.SphereGeometry(0.16, 10, 7),
@@ -3326,6 +3365,7 @@ export async function createRealCity(scene, renderer, options = {}) {
   const updateTrafficSignals = createTrafficLights(root, data.roads, propColliders);
   createStreetSurfaceDetails(root, data.roads);
   createPostcardPromenade(root, data, propColliders);
+  const removedRoadObstacles = pruneRoadObstacles(propColliders, data.roads);
   const wetReflections = createNeonRoadReflections(root, data.roads);
 
   const trafficRoutes = createTrafficRoutes(data.roads);
@@ -3334,7 +3374,7 @@ export async function createRealCity(scene, renderer, options = {}) {
 
   // OSM attribution remains visible in the UI, but this marker is also available
   // for inspectability and future data refresh tooling.
-  console.info(`South Beach map: ${data.buildings.length} OSM buildings, ${data.roads.length} road segments, data © OpenStreetMap contributors (ODbL).`);
+  console.info(`South Beach map: ${data.buildings.length} OSM buildings, ${data.roads.length} road segments, ${removedRoadObstacles} roadblock props removed, data © OpenStreetMap contributors (ODbL).`);
 
   mergeStaticGroup(root, { chunkSize: 420 });
 
@@ -3464,6 +3504,7 @@ export async function createRealCity(scene, renderer, options = {}) {
     colliders,
     vehicleColliders: [],
     propColliders,
+    removedRoadObstacles,
     collisionBoxes: colliders.map((box) => new THREE.Box3(
       new THREE.Vector3(box.minX, 0, box.minZ),
       new THREE.Vector3(box.maxX, box.height, box.maxZ),

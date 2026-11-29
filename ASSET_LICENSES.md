@@ -35,24 +35,26 @@ Specific Poly Haven asset pages:
 - https://polyhaven.com/a/aerial_asphalt_01
 - https://polyhaven.com/a/the_sky_is_on_fire
 
-## Blender Studio — Human Base Meshes 1.4.1
+## Quaternius — Ultimate Modular Men
 
-- Source: https://download.blender.org/demo/asset-bundles/human-base-meshes/
+- Source: https://quaternius.com/packs/ultimatemodularcharacters.html
 - License: CC0 1.0
-- The realistic male/female body, hands, feet, eyes and head topology were used as
-  the base for eight rigged game character variants.
-- Derived game-ready GLBs: `public/assets/characters/*.glb`
-- Reproducible build script: `tools/build_characters.py`
+- Used for the playable protagonist wardrobe and all background NPCs: six
+  modular looks with embedded idle, walk, run, gun, punch, hit and death
+  animations.
+- Runtime assets: `public/assets/characters/player/*.glb`
+- Preview renders: `public/assets/characters/player/previews/*.png`
+- The game maps the pack's humanoid action names onto its existing locomotion
+  state machine, recolors accent clothing materials at runtime, and merges each
+  body-region primitive set into a single vertex-colored skinned mesh.
 
 ## Quaternius — Universal Animation Library
 
 - Source: https://quaternius.com/packs/universalanimationlibrary.html
 - License: CC0 1.0
-- Used for: professional humanoid idle, walk, jog, sprint, pistol aim/reload/shoot, hit and death animations.
+- Retained for legacy NPC animation and as a reference animation source.
 - Source asset: `tools/source/universal-animation-library.glb`
-- Retargeted runtime assets: `public/assets/characters/*.glb`
 - Retargeting script: `tools/retarget_ual_animations.py`
-- The animation data is retargeted onto Blender Studio human meshes; Quaternius character meshes are not shipped.
 
 ## Open-source code
 
@@ -74,6 +76,6 @@ Specific Poly Haven asset pages:
 - `world-explorer` (MIT) was evaluated as a real-world streaming-city reference.
   It was not vendored; this project keeps the game deterministic and lightweight
   with a local OSM extract instead.
-- Poly Pizza and Quaternius were also inspected for CC0 vehicles and characters.
-  Their workshop-style models were not used where they would have reduced the
-  realistic silhouette/detail of the current road and character assets.
+- Quaternius was selected for the playable protagonist because its modular
+  outfits, shared rig and embedded animation set support a deterministic
+  in-game wardrobe without introducing third-party runtime services.
