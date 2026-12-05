@@ -316,18 +316,18 @@ function getFacade(seed, floors, columns, style, accentColor) {
   return facadeCache.get(key);
 }
 
-function createSignMaterial(word, color = '#ff5f9b') {
+function createSignMaterial(word, color = '#b76e5b') {
   const { canvas, ctx } = makeCanvas(512, 128);
   ctx.clearRect(0, 0, 512, 128);
   ctx.font = '900 70px "Arial Narrow", sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.shadowColor = color;
-  ctx.shadowBlur = 22;
+  ctx.fillStyle = 'rgba(42,38,31,0.82)';
+  ctx.fillRect(20, 24, 472, 82);
   ctx.strokeStyle = color;
   ctx.lineWidth = 2;
-  ctx.strokeText(word, 256, 66);
-  ctx.fillStyle = 'rgba(255,248,232,0.92)';
+  ctx.strokeRect(24, 28, 464, 74);
+  ctx.fillStyle = 'rgba(255,244,220,0.96)';
   ctx.fillText(word, 256, 66);
   const texture = canvasTexture(canvas);
   const material = new THREE.MeshStandardMaterial({
@@ -335,7 +335,9 @@ function createSignMaterial(word, color = '#ff5f9b') {
     transparent: true,
     emissive: new THREE.Color(color),
     emissiveMap: texture,
-    emissiveIntensity: 2.4,
+    emissiveIntensity: 0.5,
+    roughness: 0.62,
+    metalness: 0.08,
     side: THREE.DoubleSide,
     depthWrite: false,
   });
@@ -603,7 +605,7 @@ function createBuilding(parent, cx, cz, width, depth, height, seed, colliders, o
   }
 
   if (signWord && height > 15) {
-    const signMat = createSignMaterial(signWord, rng() > 0.45 ? '#ff6e9e' : '#74f3df');
+    const signMat = createSignMaterial(signWord, rng() > 0.45 ? '#b76e5b' : '#6f9b91');
     const sign = addMesh(group, new THREE.PlaneGeometry(Math.min(width * 0.72, 11), 2.6), signMat, [0, height - 1.5, depth / 2 + 0.19], null, false, false);
     sign.renderOrder = 4;
   }
@@ -706,7 +708,7 @@ function createRoundHotel(parent, cx, cz, colliders) {
   addMesh(group, new THREE.CylinderGeometry(18, 23, 5, 32), bodyMat, [0, 43, 0]);
   addMesh(group, new THREE.CylinderGeometry(1.1, 2.1, 18, 12), trim, [0, 53, 0]);
   addMesh(group, new THREE.TorusGeometry(21, 0.34, 6, 48), MAT.neonPink(), [0, 41.0, 0], [Math.PI / 2, 0, 0], false, false);
-  const signMat = createSignMaterial('VICE HORIZON', '#ff6e9e');
+  const signMat = createSignMaterial('SUNBURN COAST', '#b76e5b');
   addMesh(group, new THREE.PlaneGeometry(18, 4.5), signMat, [0, 36, 27.5], null, false, false);
 
   for (const d of [-1, 1]) {

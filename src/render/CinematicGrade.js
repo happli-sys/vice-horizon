@@ -10,11 +10,11 @@ export const CinematicGradeShader = {
     time: { value: 0 },
     intensity: { value: 1 },
     resolution: { value: [1, 1] },
-    saturation: { value: 1.075 },
-    contrast: { value: 1.065 },
-    grain: { value: 0.012 },
-    chromatic: { value: 0.00055 },
-    vignette: { value: 0.3 },
+    saturation: { value: 1.03 },
+    contrast: { value: 1.07 },
+    grain: { value: 0.015 },
+    chromatic: { value: 0.00025 },
+    vignette: { value: 0.22 },
     sunScreen: { value: [0.5, 0.5] },
     sunVisible: { value: 0 },
     flare: { value: 0.52 },
@@ -67,18 +67,18 @@ export const CinematicGradeShader = {
       }
 
       float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
-      vec3 coolShadow = color * vec3(0.84, 0.97, 1.17);
-      vec3 warmHighlight = color * vec3(1.06, 1.018, 0.94);
+      vec3 coolShadow = color * vec3(0.91, 0.975, 1.055);
+      vec3 warmHighlight = color * vec3(1.04, 1.01, 0.95);
       color = mix(coolShadow, warmHighlight, smoothstep(0.025, 0.76, luma));
 
       // Rain and night push the grade toward a cooler, denser coastal look while
-      // retaining warm sodium and neon highlights. Keep the change restrained so
+      // retaining warm sodium and coastal highlights. Keep the change restrained so
       // pedestrians, police lights and traffic stay readable.
-      color *= mix(vec3(1.0), vec3(0.93, 0.99, 1.075), clamp(wetness * 0.48 + nightMix * 0.18, 0.0, 0.58));
+      color *= mix(vec3(1.0), vec3(0.94, 0.985, 1.045), clamp(wetness * 0.40 + nightMix * 0.12, 0.0, 0.46));
 
-      // Gentle filmic separation without crushing blacks or clipping neon.
-      color = mix(vec3(luma), color, saturation * (1.0 + wetness * 0.025));
-      color = (color - 0.5) * (contrast + wetness * 0.025) + 0.5;
+      // Gentle filmic separation without crushing blacks or clipping bright coast light.
+      color = mix(vec3(luma), color, saturation * (1.0 + wetness * 0.015));
+      color = (color - 0.5) * (contrast + wetness * 0.015) + 0.5;
       color = max(color, vec3(0.0));
 
       float vig = smoothstep(0.92, 0.26, length(centered * vec2(1.12, 0.92)));
@@ -101,7 +101,7 @@ export const CinematicGradeShader = {
       float ghosts = smoothstep(0.019, 0.006, length(vUv - ghostA)) * 0.72
                    + smoothstep(0.028, 0.009, length(vUv - ghostB)) * 0.43;
       vec3 flareColor = mix(vec3(1.0, 0.38, 0.16), vec3(0.38, 0.78, 1.0), smoothstep(0.1, 0.7, sunDistance));
-      color += flareColor * (halo * 0.4 + ghosts * 0.035) * sunVisible * flare;
+      color += flareColor * (halo * 0.32 + ghosts * 0.024) * sunVisible * flare;
 
       float grainNoise = hash21(vUv * resolution + fract(time * 9.17) * 431.7) - 0.5;
       color += grainNoise * grain * (0.4 + (1.0 - smoothstep(0.0, 0.55, luma)) * 0.6);

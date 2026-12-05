@@ -208,7 +208,7 @@ export class AudioEngine {
 const RADIO_STATIONS = [
   {
     name: 'WAVE 98.7',
-    track: 'NEON COAST · AFTERGLOW',
+    track: 'LAST LIGHT · COAST ROAD',
     bpm: 92,
     root: 45,
     chords: [[0, 3, 7, 10], [-2, 2, 5, 9], [-5, 0, 3, 7], [-3, 2, 5, 7]],
@@ -219,7 +219,7 @@ const RADIO_STATIONS = [
   },
   {
     name: 'SUNSET 104.3',
-    track: 'OCEAN DRIVE · PINK MOTEL',
+    track: 'OCEAN DRIVE · SALT MOTEL',
     bpm: 108,
     root: 43,
     chords: [[0, 4, 7, 11], [2, 5, 9, 12], [-3, 0, 4, 7], [2, 5, 7, 11]],

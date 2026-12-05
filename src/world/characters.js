@@ -60,34 +60,34 @@ function part(parent, geometry, material, position, rotation) {
 
 const CHARACTER_ASSET_BASE = `${import.meta.env.BASE_URL}assets/characters/`;
 const PLAYER_OUTFIT_BASE = `${CHARACTER_ASSET_BASE}player/`;
-export const DEFAULT_PLAYER_OUTFIT = 'neon-runner';
+export const DEFAULT_PLAYER_OUTFIT = 'coast-casual';
 export const PLAYER_OUTFITS = [
   {
     id: 'neon-runner',
-    name: 'NEON RUNNER',
-    label: '霓虹跑者',
-    description: '蓝黑机能外套与护膝，适合海岸夜巡。',
+    name: 'SALT RUNNER',
+    label: '盐风跑者',
+    description: '蓝灰机能外套与护膝，适合沿海公路长途巡游。',
     url: `${PLAYER_OUTFIT_BASE}neon-runner.glb`,
     preview: `${PLAYER_OUTFIT_BASE}previews/neon-runner.png`,
-    accent: '#58e7ff',
+    accent: '#7ca195',
   },
   {
     id: 'punk-wave',
-    name: 'PUNK WAVE',
-    label: '朋克浪潮',
-    description: '红色鸡冠头、白色背心与破洞牛仔。',
+    name: 'TIDAL PUNK',
+    label: '潮汐朋克',
+    description: '褪色红鸡冠头、旧白背心与磨破牛仔。',
     url: `${PLAYER_OUTFIT_BASE}punk-wave.glb`,
     preview: `${PLAYER_OUTFIT_BASE}previews/punk-wave.png`,
-    accent: '#ff557f',
+    accent: '#c56d5a',
   },
   {
     id: 'violet-hoodie',
-    name: 'VIOLET SIGNAL',
-    label: '紫夜卫衣',
-    description: '宽松紫色卫衣搭配短裤，轻松的街头造型。',
+    name: 'DUSK SIGNAL',
+    label: '暮色卫衣',
+    description: '灰紫卫衣搭配短裤，像一张晒旧的度假照片。',
     url: `${PLAYER_OUTFIT_BASE}violet-hoodie.glb`,
     preview: `${PLAYER_OUTFIT_BASE}previews/violet-hoodie.png`,
-    accent: '#a86bff',
+    accent: '#8b7f78',
   },
   {
     id: 'coast-casual',
@@ -96,7 +96,7 @@ export const PLAYER_OUTFITS = [
     description: '浅色短袖、深色牛仔与红色运动鞋。',
     url: `${PLAYER_OUTFIT_BASE}coast-casual.glb`,
     preview: `${PLAYER_OUTFIT_BASE}previews/coast-casual.png`,
-    accent: '#ffb45f',
+    accent: '#d8b16d',
   },
   {
     id: 'dock-worker',
@@ -105,7 +105,7 @@ export const PLAYER_OUTFITS = [
     description: '耐磨工装裤、短袖和护目镜，实用主义配色。',
     url: `${PLAYER_OUTFIT_BASE}dock-worker.glb`,
     preview: `${PLAYER_OUTFIT_BASE}previews/dock-worker.png`,
-    accent: '#d8a34d',
+    accent: '#c9a46a',
   },
   {
     id: 'orbit-armor',
@@ -114,18 +114,18 @@ export const PLAYER_OUTFITS = [
     description: '轻量科幻装甲，带完整护具与头盔。',
     url: `${PLAYER_OUTFIT_BASE}orbit-armor.glb`,
     preview: `${PLAYER_OUTFIT_BASE}previews/orbit-armor.png`,
-    accent: '#62f2cf',
+    accent: '#8baeb5',
   },
 ];
 export const PLAYER_COLORWAYS = [
   { id: 'original', label: '原色', tint: 0xffffff },
-  { id: 'vice', label: 'VICE 粉', tint: 0xff5a91 },
-  { id: 'aqua', label: '海风蓝', tint: 0x54dff2 },
-  { id: 'sunset', label: '落日橙', tint: 0xffb24d },
-  { id: 'mint', label: '薄荷绿', tint: 0x62f2cf },
-  { id: 'violet', label: '夜紫', tint: 0xa86bff },
+  { id: 'vice', label: '珊瑚红', tint: 0xc56d5a },
+  { id: 'aqua', label: '海玻璃', tint: 0x7ca195 },
+  { id: 'sunset', label: '落日橙', tint: 0xd58a52 },
+  { id: 'mint', label: '鼠尾草', tint: 0x8a9a78 },
+  { id: 'violet', label: '暮色灰', tint: 0x8b7f78 },
   { id: 'gold', label: '海岸金', tint: 0xe7c36c },
-  { id: 'ice', label: '冰白', tint: 0xdff3ff },
+  { id: 'ice', label: '晒白', tint: 0xd9d2c2 },
 ];
 
 export const WARDROBE_SLOTS = [
@@ -139,28 +139,28 @@ export const WARDROBE_SLOTS = [
 
 export const OUTER_LAYERS = [
   { id: 'none', label: '无外套', description: '保留上衣原始轮廓。', sourceOutfitId: null, tint: 0xffffff, unlockLevel: 1, price: 0 },
-  { id: 'neon-shell', label: '霓虹机能壳', description: '轻薄壳层与海风蓝反光。', sourceOutfitId: 'neon-runner', tint: 0x54dff2, unlockLevel: 1, price: 0 },
-  { id: 'coast-overshirt', label: '海岸罩衫', description: '宽松浅色罩衫，适合白天海岸。', sourceOutfitId: 'coast-casual', tint: 0xffc875, unlockLevel: 2, price: 400 },
-  { id: 'violet-hood', label: '紫夜连帽层', description: '宽松连帽外壳与深紫阴影。', sourceOutfitId: 'violet-hoodie', tint: 0xa86bff, unlockLevel: 3, price: 650 },
-  { id: 'orbit-harness', label: '轨道护具', description: '机能护甲外壳，轮廓更硬朗。', sourceOutfitId: 'orbit-armor', tint: 0x62f2cf, unlockLevel: 4, price: 1200 },
+  { id: 'neon-shell', label: '海盐机能壳', description: '轻薄壳层与海玻璃般的低反光。', sourceOutfitId: 'neon-runner', tint: 0x7ca195, unlockLevel: 1, price: 0 },
+  { id: 'coast-overshirt', label: '海岸罩衫', description: '宽松亚麻罩衫，适合白天海岸。', sourceOutfitId: 'coast-casual', tint: 0xd8b16d, unlockLevel: 2, price: 400 },
+  { id: 'violet-hood', label: '暮色连帽层', description: '宽松连帽外壳与灰紫阴影。', sourceOutfitId: 'violet-hoodie', tint: 0x8b7f78, unlockLevel: 3, price: 650 },
+  { id: 'orbit-harness', label: '远航护具', description: '机能护甲外壳，轮廓更硬朗。', sourceOutfitId: 'orbit-armor', tint: 0x8baeb5, unlockLevel: 4, price: 1200 },
 ];
 
 export const ACCESSORIES = [
   { id: 'none', label: '无配饰', description: '保持干净轮廓。', kind: 'none', unlockLevel: 1, price: 0 },
-  { id: 'shades', label: '夜行墨镜', description: '低反光黑色镜片。', kind: 'shades', unlockLevel: 1, price: 0 },
+  { id: 'shades', label: '旧片墨镜', description: '低反光黑色镜片。', kind: 'shades', unlockLevel: 1, price: 0 },
   { id: 'chain', label: '海岸链饰', description: '胸前金属链条。', kind: 'chain', unlockLevel: 1, price: 0 },
   { id: 'headset', label: '无线耳机', description: '头梁与双耳罩。', kind: 'headset', unlockLevel: 2, price: 300 },
-  { id: 'backpack', label: '夜班背包', description: '背部机能收纳包。', kind: 'backpack', unlockLevel: 3, price: 450 },
-  { id: 'visor', label: '数据面罩', description: '半透明发光护目镜。', kind: 'visor', unlockLevel: 4, price: 900 },
+  { id: 'backpack', label: '海岸背包', description: '背部机能收纳包。', kind: 'backpack', unlockLevel: 3, price: 450 },
+  { id: 'visor', label: '航海面罩', description: '半透明海玻璃护目镜。', kind: 'visor', unlockLevel: 4, price: 900 },
 ];
 
 export const DEFAULT_APPEARANCE = Object.freeze({
-  head: 'punk-wave',
-  top: 'neon-runner',
+  head: 'coast-casual',
+  top: 'coast-casual',
   outer: 'none',
-  bottom: 'neon-runner',
-  shoes: 'neon-runner',
-  accessory: 'chain',
+  bottom: 'coast-casual',
+  shoes: 'coast-casual',
+  accessory: 'shades',
 });
 
 const PLAYER_OUTFIT_BY_ID = new Map(PLAYER_OUTFITS.map((outfit) => [outfit.id, outfit]));
@@ -768,7 +768,7 @@ function accessoryMesh(geometry, material, position, rotation = null) {
 
 function createOuterRig(model, outer, colorway) {
   if (!outer || outer.id === 'none' || !outer.sourceOutfitId) return null;
-  const accent = outer.tint ?? (colorway?.tint !== 0xffffff ? colorway.tint : 0x62e8cf);
+  const accent = outer.tint ?? (colorway?.tint !== 0xffffff ? colorway.tint : 0x7ca195);
   const group = new THREE.Group();
   group.name = `WardrobeOuter:${outer.id}`;
   const shell = makeAccessoryMaterial(accent, {
@@ -814,7 +814,7 @@ function createOuterRig(model, outer, colorway) {
 function createAccessoryRig(model, accessoryId, colorway) {
   const accessory = getAccessory(accessoryId);
   if (accessory.kind === 'none') return null;
-  const accent = colorway?.tint && colorway.tint !== 0xffffff ? colorway.tint : 0x62e8cf;
+  const accent = colorway?.tint && colorway.tint !== 0xffffff ? colorway.tint : 0x7ca195;
   const group = new THREE.Group();
   group.name = `WardrobeAccessory:${accessory.kind}`;
   if (accessory.kind === 'shades') {

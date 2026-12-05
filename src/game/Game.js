@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { RenderPipeline } from '../render/RenderPipeline.js';
 import { createRealCity } from '../world/realCity.js';
 import { PoseStudio } from './PoseStudio.js';
@@ -60,7 +59,7 @@ import {
   mergeDirectMeshes,
 } from '../utils.js';
 
-const CAR_COLORS = [0xa91f38, 0x1f5d78, 0xd8d3ca, 0x26364d, 0x8f3b2f, 0x3e6757, 0xb72e47, 0x202127, 0xc99538];
+const CAR_COLORS = [0x8f3f37, 0x315d6b, 0xd9d1bc, 0x39464a, 0x806348, 0x4b6656, 0xa64f42, 0x262625, 0xb58f51];
 const PLAYER_WALK_SPEED = 2.55;
 const PLAYER_RUN_SPEED = 9.6;
 const HAPTICS_STORAGE_KEY = 'vice-horizon-haptics-v1';
@@ -97,7 +96,7 @@ const CONTRACT_SPECS = [
     reward: 1250,
   },
   {
-    title: '霓虹中转',
+    title: '海岸中转',
     client: 'WAVE 98.7',
     pickup: [525, 352],
     dropoff: [420, -88],
@@ -171,7 +170,7 @@ function withTimeout(promise, milliseconds, message) {
 
 function sceneEnvironment(game, texture) {
   game.scene.environment = texture;
-  game.scene.environmentIntensity = 0.78;
+  game.scene.environmentIntensity = 0.82;
 }
 
 function samplePath(points, distance) {
@@ -232,7 +231,7 @@ function pathLength(points) {
 export class Game {
   constructor() {
     this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.FogExp2(0xb98682, 0.00208);
+    this.scene.fog = new THREE.FogExp2(0xcbb79f, 0.00208);
     this.camera = new THREE.PerspectiveCamera(61, window.innerWidth / window.innerHeight, 0.25, 1800);
     this.clock = new THREE.Clock();
     this.elapsed = 0;
@@ -1036,12 +1035,12 @@ export class Game {
     const group = new THREE.Group();
     const ring = new THREE.Mesh(
       new THREE.TorusGeometry(1.65, 0.07, 8, 48),
-      new THREE.MeshBasicMaterial({ color: 0x62e8cf, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false }),
+      new THREE.MeshBasicMaterial({ color: 0x7ca195, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false }),
     );
     ring.rotation.x = Math.PI / 2;
     const beam = new THREE.Mesh(
       new THREE.CylinderGeometry(0.08, 0.42, 5.8, 12, 1, true),
-      new THREE.MeshBasicMaterial({ color: 0x62e8cf, transparent: true, opacity: 0.09, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
+      new THREE.MeshBasicMaterial({ color: 0x7ca195, transparent: true, opacity: 0.09, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
     );
     beam.position.y = 2.85;
     const diamond = new THREE.Mesh(
@@ -1122,7 +1121,7 @@ export class Game {
     marker.visible = true;
     marker.position.copy(course.checkpoints[0]);
     this.objectiveMarker.visible = false;
-    const colors = [0xff4f87, 0xa8ffdf];
+    const colors = [0xc56d5a, 0x9db9a9];
     this.race = {
       phase: 'countdown',
       timer: 3.8,
@@ -1426,47 +1425,34 @@ export class Game {
   async createEnvironment() {
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     pmrem.compileEquirectangularShader();
-    try {
-      const hdr = await withTimeout(
-        new HDRLoader().loadAsync(`${import.meta.env.BASE_URL}assets/hdri/the_sky_is_on_fire_1k.hdr`),
-        7000,
-        'HDR environment timed out',
-      );
-      hdr.mapping = THREE.EquirectangularReflectionMapping;
-      this.environmentTexture = pmrem.fromEquirectangular(hdr).texture;
-      hdr.dispose();
-      sceneEnvironment(this, this.environmentTexture);
-      pmrem.dispose();
-      return;
-    } catch (error) {
-      console.warn('HDR environment unavailable; using procedural fallback.', error);
-    }
-
     const { canvas, ctx } = makeCanvas(1024, 512);
+
+    // A low-resolution procedural IBL keeps reflections on the same
+    // sun-bleached palette as the sky without another network asset.
     const sky = ctx.createLinearGradient(0, 0, 0, 512);
-    sky.addColorStop(0, '#241e53');
-    sky.addColorStop(0.24, '#704a80');
-    sky.addColorStop(0.46, '#e98479');
-    sky.addColorStop(0.55, '#ffc48f');
-    sky.addColorStop(0.58, '#e0b696');
-    sky.addColorStop(0.72, '#7d6a68');
-    sky.addColorStop(1, '#25242b');
+    sky.addColorStop(0, '#244d73');
+    sky.addColorStop(0.28, '#6f9eb4');
+    sky.addColorStop(0.48, '#d5c4ad');
+    sky.addColorStop(0.56, '#f2d3a8');
+    sky.addColorStop(0.60, '#b3a18a');
+    sky.addColorStop(0.78, '#6d655b');
+    sky.addColorStop(1, '#292a28');
     ctx.fillStyle = sky;
     ctx.fillRect(0, 0, 1024, 512);
 
-    const sun = ctx.createRadialGradient(240, 232, 2, 240, 232, 94);
-    sun.addColorStop(0, 'rgba(255,250,218,1)');
-    sun.addColorStop(0.12, 'rgba(255,226,155,0.98)');
-    sun.addColorStop(0.42, 'rgba(255,139,92,0.42)');
-    sun.addColorStop(1, 'rgba(255,105,78,0)');
+    const sun = ctx.createRadialGradient(250, 258, 2, 250, 258, 112);
+    sun.addColorStop(0, 'rgba(255,249,219,1)');
+    sun.addColorStop(0.12, 'rgba(255,225,161,0.96)');
+    sun.addColorStop(0.42, 'rgba(255,164,101,0.34)');
+    sun.addColorStop(1, 'rgba(255,126,74,0)');
     ctx.fillStyle = sun;
-    ctx.fillRect(100, 90, 300, 300);
+    ctx.fillRect(90, 100, 330, 330);
 
-    ctx.globalAlpha = 0.1;
-    ctx.fillStyle = '#fff0dc';
-    for (let i = 0; i < 26; i += 1) {
-      const y = 190 + (i % 6) * 18 + Math.sin(i * 2.3) * 8;
-      ctx.fillRect((i * 137) % 1024, y, 90 + (i % 4) * 65, 2 + (i % 3));
+    ctx.globalAlpha = 0.12;
+    ctx.fillStyle = '#fff3df';
+    for (let i = 0; i < 22; i += 1) {
+      const y = 185 + (i % 7) * 18 + Math.sin(i * 2.3) * 8;
+      ctx.fillRect((i * 137) % 1024, y, 85 + (i % 4) * 62, 2 + (i % 3));
     }
     ctx.globalAlpha = 1;
 
@@ -2031,14 +2017,14 @@ export class Game {
   createObjectiveMarker() {
     const group = new THREE.Group();
     const ringMat = new THREE.MeshBasicMaterial({
-      color: 0xffc85a,
+      color: 0xdfb36b,
       transparent: true,
       opacity: 0.88,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
     const beamMat = new THREE.MeshBasicMaterial({
-      color: 0xffb93d,
+      color: 0xc58c46,
       transparent: true,
       opacity: 0.07,
       blending: THREE.AdditiveBlending,
@@ -2054,7 +2040,7 @@ export class Game {
     beam.position.y = 1.55;
     const diamond = new THREE.Mesh(
       new THREE.OctahedronGeometry(0.28, 0),
-      new THREE.MeshStandardMaterial({ color: 0xffcf75, emissive: 0xff9d32, emissiveIntensity: 3 }),
+      new THREE.MeshStandardMaterial({ color: 0xe1c085, emissive: 0x8a5e1b, emissiveIntensity: 2 }),
     );
     diamond.position.y = 3.12;
     group.add(ring, beam, diamond);
@@ -2174,7 +2160,7 @@ export class Game {
       roughness: 0.46,
       metalness: 0.18,
     });
-    const ringColors = { health: 0x58efb4, armor: 0x61b9ff, ammo: 0xffc85a };
+    const ringColors = { health: 0x7da88f, armor: 0x86aeb8, ammo: 0xdfb36b };
     const spawn = this.city.spawn;
     const definitions = [
       ['ammo', spawn.x + 5.2, spawn.z - 8],
@@ -2942,7 +2928,7 @@ export class Game {
       const selected = item.id === selectedId;
       const lock = this.wardrobeLockState(slotDef.id, item.id);
       const source = item.preview ? item : (item.sourceOutfitId ? getPlayerOutfit(item.sourceOutfitId) : getPlayerOutfit(this.playerAppearance.top));
-      const accent = item.accent ?? item.tint ?? '#ff4f87';
+      const accent = item.accent ?? item.tint ?? '#c56d5a';
       const accentCss = typeof accent === 'number' ? `#${accent.toString(16).padStart(6, '0')}` : accent;
       const preview = source?.preview
         ? `<img src="${source.preview}" alt="${item.label ?? item.name}" loading="lazy" />`
@@ -4009,7 +3995,7 @@ export class Game {
       ctx.restore();
       ctx.restore();
     }
-    ctx.strokeStyle = 'rgba(98,232,207,.38)';
+    ctx.strokeStyle = 'rgba(124,161,149,.38)';
     ctx.lineWidth = 1.2;
     ctx.beginPath();
     ctx.moveTo(water.x, 0);
@@ -4048,9 +4034,9 @@ export class Game {
 
     if (this.routePoints.length > 1) {
       ctx.save();
-      ctx.strokeStyle = 'rgba(98,232,207,.82)';
+      ctx.strokeStyle = 'rgba(124,161,149,.82)';
       ctx.lineWidth = 3;
-      ctx.shadowColor = 'rgba(98,232,207,.58)';
+      ctx.shadowColor = 'rgba(124,161,149,.58)';
       ctx.shadowBlur = 10;
       ctx.setLineDash([9, 7]);
       ctx.lineDashOffset = -this.elapsed * 8;
@@ -4066,8 +4052,8 @@ export class Game {
 
     if (this.heat > 0 && this.policePhase === 'search') {
       const search = toCanvas(this.policeSearchCenter.x, this.policeSearchCenter.z);
-      ctx.fillStyle = 'rgba(255,79,135,.1)';
-      ctx.strokeStyle = 'rgba(255,79,135,.55)';
+      ctx.fillStyle = 'rgba(197,109,90,.1)';
+      ctx.strokeStyle = 'rgba(197,109,90,.55)';
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.arc(search.x, search.y, this.policeSearchRadius * view.scale, 0, Math.PI * 2);
@@ -4093,8 +4079,8 @@ export class Game {
 
     if (this.objectiveTarget) {
       const point = toCanvas(this.objectiveTarget.x, this.objectiveTarget.z);
-      ctx.fillStyle = '#ffc85a';
-      ctx.strokeStyle = 'rgba(255,200,90,.45)';
+      ctx.fillStyle = '#dfb36b';
+      ctx.strokeStyle = 'rgba(223,179,107,.45)';
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.arc(point.x, point.y, 11, 0, Math.PI * 2);
@@ -4108,14 +4094,14 @@ export class Game {
 
     if (this.waypointTarget) {
       const point = toCanvas(this.waypointTarget.x, this.waypointTarget.z);
-      ctx.strokeStyle = '#62e8cf';
-      ctx.fillStyle = 'rgba(98,232,207,.16)';
+      ctx.strokeStyle = '#7ca195';
+      ctx.fillStyle = 'rgba(124,161,149,.16)';
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.arc(point.x, point.y, 10, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
-      ctx.fillStyle = '#62e8cf';
+      ctx.fillStyle = '#7ca195';
       ctx.font = '700 11px SFMono-Regular, monospace';
       ctx.fillText('WAYPOINT', point.x + 13, point.y + 4);
     }
@@ -5077,10 +5063,10 @@ export class Game {
     if (objective) objective.dataset.state = state;
     if (this.objectiveMarker) {
       const deliver = state === 'deliver';
-      this.objectiveMarker.userData.ring.material.color.setHex(deliver ? 0xff4f87 : 0xffc85a);
-      this.objectiveMarker.userData.beam.material.color.setHex(deliver ? 0xff4f87 : 0xffb93d);
-      this.objectiveMarker.userData.diamond.material.color.setHex(deliver ? 0xff86ab : 0xffcf75);
-      this.objectiveMarker.userData.diamond.material.emissive.setHex(deliver ? 0xff245f : 0xff9d32);
+      this.objectiveMarker.userData.ring.material.color.setHex(deliver ? 0xc56d5a : 0xdfb36b);
+      this.objectiveMarker.userData.beam.material.color.setHex(deliver ? 0xc56d5a : 0xc58c46);
+      this.objectiveMarker.userData.diamond.material.color.setHex(deliver ? 0xd68a77 : 0xe1c085);
+      this.objectiveMarker.userData.diamond.material.emissive.setHex(deliver ? 0x7a3328 : 0x8a5e1b);
     }
     if (state === 'steal') {
       this.objectiveTarget = this.spawnCar ? this.spawnCar.position.clone() : null;
@@ -5098,7 +5084,7 @@ export class Game {
       this.objectiveTarget = new THREE.Vector3(active.dropoff.x, active.dropoff.y, active.dropoff.z);
       this.ui['objective-eyebrow'].textContent = `JOB ${String(active.index + 1).padStart(2, '0')} · DELIVERY`;
       this.ui['objective-title'].textContent = `送往 ${active.title}`;
-      this.ui['objective-copy'].textContent = `${active.client} · 在计时结束前抵达粉色交付点`;
+      this.ui['objective-copy'].textContent = `${active.client} · 在计时结束前抵达珊瑚色交付点`;
       this.ui['objective-distance'].textContent = '等待导航';
     } else if (state === 'intermission') {
       this.objectiveTarget = null;
@@ -6543,7 +6529,7 @@ export class Game {
       this.policeSearchRadius = 52 + this.heat * 13;
       this.policeSearchCenter.copy(this.policeLastKnown);
       this.audio.tone(180, 0.16, 'triangle', 0.02);
-      this.toast('<b>搜索阶段</b> · 离开粉色搜索区并保持隐蔽');
+      this.toast('<b>搜索阶段</b> · 离开红色搜索区并保持隐蔽');
       this.updateWantedHud();
       return;
     }
@@ -6845,8 +6831,8 @@ export class Game {
     const range = 175;
     const scale = (size / 2) / range;
     const target = this.mode === 'vehicle' && this.playerCar ? this.playerCar.position : this.player.position;
-    const objectiveRgb = this.mission.phase === 'deliver' ? '255,79,135' : '255,200,90';
-    const objectiveHex = this.mission.phase === 'deliver' ? '#ff4f87' : '#ffc85a';
+    const objectiveRgb = this.mission.phase === 'deliver' ? '197,109,90' : '223,179,107';
+    const objectiveHex = this.mission.phase === 'deliver' ? '#c56d5a' : '#dfb36b';
     if (!this.minimapFocus.lengthSq()) this.minimapFocus.copy(target);
     this.minimapFocus.lerp(target, this.mode === 'vehicle' ? 0.34 : 0.42);
     const p = this.minimapFocus;
@@ -6870,9 +6856,9 @@ export class Game {
 
     if (this.routePoints.length > 1) {
       ctx.save();
-      ctx.strokeStyle = this.navigationTarget()?.kind === 'waypoint' ? 'rgba(98,232,207,.58)' : `rgba(${objectiveRgb},0.46)`;
+      ctx.strokeStyle = this.navigationTarget()?.kind === 'waypoint' ? 'rgba(124,161,149,.58)' : `rgba(${objectiveRgb},0.46)`;
       ctx.lineWidth = 4.2;
-      ctx.shadowColor = this.navigationTarget()?.kind === 'waypoint' ? 'rgba(98,232,207,.68)' : `rgba(${objectiveRgb},0.72)`;
+      ctx.shadowColor = this.navigationTarget()?.kind === 'waypoint' ? 'rgba(124,161,149,.68)' : `rgba(${objectiveRgb},0.72)`;
       ctx.shadowBlur = 7;
       ctx.setLineDash([3, 6]);
       ctx.lineDashOffset = -this.elapsed * 12;
@@ -6889,8 +6875,8 @@ export class Game {
 
     if (this.heat > 0 && this.policePhase === 'search') {
       ctx.save();
-      ctx.fillStyle = 'rgba(255,79,135,.1)';
-      ctx.strokeStyle = 'rgba(255,79,135,.58)';
+      ctx.fillStyle = 'rgba(197,109,90,.1)';
+      ctx.strokeStyle = 'rgba(197,109,90,.58)';
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.arc(
@@ -6919,8 +6905,8 @@ export class Game {
       const wx = center + (this.waypointTarget.x - p.x) * scale;
       const wy = center - (this.waypointTarget.z - p.z) * scale;
       if (wx > 4 && wx < size - 4 && wy > 4 && wy < size - 4) {
-        ctx.strokeStyle = '#62e8cf';
-        ctx.fillStyle = 'rgba(98,232,207,.2)';
+        ctx.strokeStyle = '#7ca195';
+        ctx.fillStyle = 'rgba(124,161,149,.2)';
         ctx.lineWidth = 1.5;
         ctx.beginPath();
         ctx.arc(wx, wy, 6.5, 0, Math.PI * 2);
@@ -7472,7 +7458,7 @@ export class Game {
     this.environment?.update(dt);
     // Wet surfaces gather more image-based light at night; cars and storefront
     // glass benefit from the same HDR environment without adding real lights.
-    this.scene.environmentIntensity = 0.78 + (this.environment?.rainBlend ?? 0) * 0.26 + (this.environment?.nightBlend ?? 0) * 0.05;
+    this.scene.environmentIntensity = 0.82 + (this.environment?.rainBlend ?? 0) * 0.16 + (this.environment?.nightBlend ?? 0) * 0.025;
     updateBlobShadows(this.camera);
     this.scene.userData.cameraPosition = this.camera.position;
     let sunVisibility = 0;

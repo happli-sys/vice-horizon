@@ -61,6 +61,12 @@ try {
   browser = await chromium.launch({ headless: true, executablePath });
 
   const desktop = await openGame(browser);
+  const titleState = await desktop.page.evaluate(() => ({
+    mapHidden: getComputedStyle(document.getElementById('map-wrap')).visibility === 'hidden',
+    touchHidden: getComputedStyle(document.querySelector('.touch-ui')).visibility === 'hidden',
+    coral: getComputedStyle(document.documentElement).getPropertyValue('--coral').trim(),
+    time: window.__VICE_HORIZON__.environment.clockLabel(),
+  }));
   await desktop.page.click('#start-button');
   await desktop.page.waitForTimeout(350);
   const baseline = await desktop.page.evaluate(() => {
@@ -99,6 +105,9 @@ try {
       version: window.__VH_VERSION__,
       quality: game.quality,
       bloom: game.bloomPass.enabled,
+      bloomStrength: game.bloomPass.strength,
+      fog: game.scene.fog?.color?.getHexString(),
+      themeCoral: getComputedStyle(document.documentElement).getPropertyValue('--coral').trim(),
       pipeline: Boolean(game.renderPipeline),
       msaa: game.composer?.renderTarget1?.samples ?? 0,
       cloudCover: game.environment.cloudCover,
@@ -124,6 +133,11 @@ try {
     };
   });
   assert(baseline.version, 'Build version is missing.');
+  assert(titleState.mapHidden && titleState.touchHidden, 'Gameplay HUD leaks through the title screen.');
+  assert(titleState.coral === '#c56d5a' && baseline.themeCoral === '#c56d5a', 'SUNBURN COAST UI palette is missing.');
+  assert(titleState.time.startsWith('14:'), `Default light is not the coastal afternoon: ${titleState.time}.`);
+  assert(baseline.fog !== 'b98682', 'Legacy sunset fog colour is still active.');
+  assert(baseline.bloomStrength <= 0.3, `Bloom is overpowering the scene: ${baseline.bloomStrength}.`);
   assert(baseline.quality === 'cinematic', `Desktop default quality was ${baseline.quality}.`);
   assert(baseline.bloom, 'Desktop cinematic quality did not enable Bloom.');
   assert(baseline.pipeline && baseline.msaa >= 4, 'Desktop HDR/MSAA render pipeline is incomplete.');
@@ -132,7 +146,7 @@ try {
   assert(baseline.pedestrians >= 130, 'Pedestrian baseline is incomplete.');
   assert(baseline.crossings >= 10 && baseline.trafficSignals >= 12, 'Dynamic traffic system is incomplete.');
   assert(baseline.weather === 'clear', 'Default weather changed unexpectedly.');
-  assert(baseline.playerModular && baseline.playerOutfit, 'The modular protagonist failed to initialize.');
+  assert(baseline.playerModular && baseline.playerOutfit === 'coast-casual', 'The coastal modular protagonist failed to initialize.');
   assert(baseline.wardrobeSlots === 6, 'Wardrobe 2.0 did not initialize six independent slots.');
   assert(baseline.interiors === 4, 'Interior catalog did not initialize four locations.');
   assert(baseline.navNodes > 1000, 'Road navigation graph did not initialize.');
@@ -697,7 +711,7 @@ try {
     if ('serviceWorker' in navigator) await navigator.serviceWorker.ready;
     return 'caches' in window ? caches.keys() : [];
   });
-  assert(offlineCaches.includes('vice-horizon-v12'), 'Offline cache version is out of sync with the service worker.');
+  assert(offlineCaches.includes('vice-horizon-v13'), 'Offline cache version is out of sync with the service worker.');
   await offline.context.setOffline(true);
   await offline.page.reload({ waitUntil: 'domcontentloaded', timeout: 45000 });
   await offline.page.waitForSelector('#loading.gone', { timeout: 45000 });
@@ -706,7 +720,7 @@ try {
   assert(offline.errors.length === 0, `Offline console errors: ${offline.errors.join(' | ')}`);
   await offline.context.close();
 
-  console.log(JSON.stringify({ ok: true, baseline, arrowBefore, arrowAfter, pauseAudit, wardrobeBackToPause, poseState, wardrobeState, wardrobeClosed, restored, raceStart, raceFinish, environment, environmentSettled, vehicleCollision, mapState, mobileState, coverState, offlineCaches, offlineReady }, null, 2));
+  console.log(JSON.stringify({ ok: true, titleState, baseline, arrowBefore, arrowAfter, pauseAudit, wardrobeBackToPause, poseState, wardrobeState, wardrobeClosed, restored, raceStart, raceFinish, environment, environmentSettled, vehicleCollision, mapState, mobileState, coverState, offlineCaches, offlineReady }, null, 2));
 } finally {
   await browser?.close().catch(() => {});
   preview.kill('SIGTERM');

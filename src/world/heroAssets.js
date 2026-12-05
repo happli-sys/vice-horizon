@@ -42,8 +42,8 @@ const M = {
     polygonOffsetUnits: -16,
     side: THREE.DoubleSide,
   })),
-  neonPink: () => material('heroNeonPink', () => new THREE.MeshStandardMaterial({ color: 0xff5f98, emissive: 0xff245f, emissiveIntensity: 2.4, roughness: 0.32 })),
-  neonCyan: () => material('heroNeonCyan', () => new THREE.MeshStandardMaterial({ color: 0x61e8e0, emissive: 0x20b9c6, emissiveIntensity: 2.1, roughness: 0.32 })),
+  neonPink: () => material('heroNeonPink', () => new THREE.MeshStandardMaterial({ color: 0xc66d5d, emissive: 0x7a3328, emissiveIntensity: 0.55, roughness: 0.56 })),
+  neonCyan: () => material('heroNeonCyan', () => new THREE.MeshStandardMaterial({ color: 0x6f9b91, emissive: 0x254b42, emissiveIntensity: 0.45, roughness: 0.58 })),
   redPaint: () => material('heroRedPaint', () => new THREE.MeshStandardMaterial({ color: 0xa73148, roughness: 0.46, metalness: 0.22 })),
   bluePaint: () => material('heroBluePaint', () => new THREE.MeshStandardMaterial({ color: 0x356b94, roughness: 0.5, metalness: 0.18 })),
   greenPaint: () => material('heroGreenPaint', () => new THREE.MeshStandardMaterial({ color: 0x397667, roughness: 0.52, metalness: 0.12 })),
@@ -188,12 +188,12 @@ function closestPointOnPolyline(points, x, z) {
   return best;
 }
 
-function signMaterial(text, accent = '#ff79a3') {
+function signMaterial(text, accent = '#b76e5b') {
   const key = `heroSign:${text}:${accent}`;
   return material(key, () => {
     const { canvas, ctx } = makeCanvas(512, 128);
     ctx.clearRect(0, 0, 512, 128);
-    ctx.fillStyle = 'rgba(8,7,13,.82)';
+    ctx.fillStyle = 'rgba(39,35,28,.92)';
     ctx.fillRect(0, 0, 512, 128);
     ctx.strokeStyle = accent;
     ctx.lineWidth = 6;
@@ -201,12 +201,10 @@ function signMaterial(text, accent = '#ff79a3') {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.font = '800 58px "Arial Narrow", Arial, sans-serif';
-    ctx.shadowColor = accent;
-    ctx.shadowBlur = 20;
-    ctx.fillStyle = '#fff5e8';
+    ctx.fillStyle = '#f4e6cf';
     ctx.fillText(text, 256, 67, 452);
     const map = canvasTexture(canvas, { anisotropy: 8 });
-    return new THREE.MeshBasicMaterial({ map, transparent: true, toneMapped: false, depthWrite: false });
+    return new THREE.MeshBasicMaterial({ map, transparent: true, toneMapped: true, depthWrite: false });
   });
 }
 
@@ -263,11 +261,11 @@ function addCafeTable(parent, x, z, yaw, seed = 0) {
 
 function heroHotelSpecs() {
   return [
-    { match: 'Leslie Hotel', label: 'LESLIE', accent: 0xff7fa0, trim: 0xf1e5cf, patio: 2, portholes: false },
-    { match: 'Cavalier Hotel', label: 'CAVALIER', accent: 0x61c9c0, trim: 0xf0dfc3, patio: 2, portholes: false },
-    { match: 'Penguin Hotel', label: 'PENGUIN', accent: 0x4aadb1, trim: 0xf1eadb, patio: 1, portholes: true },
-    { match: 'McAlpin Hotel', label: 'McALPIN', accent: 0xe27b81, trim: 0xf0d4b4, patio: 2, portholes: false },
-    { match: 'Hotel Victor', label: 'VICTOR', accent: 0xe0b35d, trim: 0xf3eadb, patio: 2, portholes: true },
+    { match: 'Leslie Hotel', label: 'LESLIE', accent: 0xc97968, trim: 0xf1e5cf, patio: 2, portholes: false },
+    { match: 'Cavalier Hotel', label: 'CAVALIER', accent: 0x6f9b91, trim: 0xf0dfc3, patio: 2, portholes: false },
+    { match: 'Penguin Hotel', label: 'PENGUIN', accent: 0x5f8c84, trim: 0xf1eadb, patio: 1, portholes: true },
+    { match: 'McAlpin Hotel', label: 'McALPIN', accent: 0xb9796d, trim: 0xf0d4b4, patio: 2, portholes: false },
+    { match: 'Hotel Victor', label: 'VICTOR', accent: 0xd0a364, trim: 0xf3eadb, patio: 2, portholes: true },
   ];
 }
 

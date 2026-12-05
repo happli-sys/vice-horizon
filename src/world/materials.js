@@ -41,15 +41,15 @@ let carPaintNormalTexture;
 function getAsphaltTexture() {
   if (asphaltTexture) return asphaltTexture;
   const { canvas, ctx } = makeCanvas(256, 256);
-  ctx.fillStyle = '#34363d';
+  ctx.fillStyle = '#50514f';
   ctx.fillRect(0, 0, 256, 256);
   for (let i = 0; i < 6200; i += 1) {
-    const value = 28 + Math.floor(Math.random() * 30);
+    const value = 38 + Math.floor(Math.random() * 34);
     ctx.fillStyle = `rgba(${value},${value + 1},${value + 4},${0.08 + Math.random() * 0.16})`;
     const size = Math.random() > 0.9 ? 2 : 1;
     ctx.fillRect(Math.random() * 256, Math.random() * 256, size, size);
   }
-  ctx.strokeStyle = 'rgba(9,9,12,0.24)';
+  ctx.strokeStyle = 'rgba(17,16,14,0.24)';
   ctx.lineWidth = 1;
   for (let i = 0; i < 8; i += 1) {
     ctx.beginPath();
@@ -58,7 +58,7 @@ function getAsphaltTexture() {
     ctx.bezierCurveTo(x + 30, 70, x - 26, 150, x + 10, 270);
     ctx.stroke();
   }
-  ctx.fillStyle = 'rgba(180,175,165,0.035)';
+  ctx.fillStyle = 'rgba(190,180,164,0.035)';
   for (let i = 0; i < 18; i += 1) ctx.fillRect(Math.random() * 256, Math.random() * 256, 1, 8 + Math.random() * 30);
   asphaltTexture = canvasTexture(canvas, { wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping, anisotropy: 8 });
   asphaltTexture.repeat.set(38, 38);
@@ -92,7 +92,7 @@ function getSandTexture() {
 function getSidewalkTexture() {
   if (sidewalkTexture) return sidewalkTexture;
   const { canvas, ctx } = makeCanvas(256, 256);
-  ctx.fillStyle = '#b9b1a8';
+  ctx.fillStyle = '#c2b8a8';
   ctx.fillRect(0, 0, 256, 256);
   for (let i = 0; i < 2800; i += 1) {
     const value = 150 + Math.floor(Math.random() * 70);
@@ -168,22 +168,22 @@ export const MAT = {
     metalness: 0.05,
   })),
   asphaltDark: () => material('asphaltDark', () => new THREE.MeshStandardMaterial({
-    color: 0x15171d,
+    color: 0x1d1e1b,
     roughness: 0.9,
   })),
   sidewalk: () => material('sidewalk', () => new THREE.MeshStandardMaterial({
-    color: 0xc3bbb2,
+    color: 0xc2b7a5,
     map: getSidewalkTexture(),
     roughness: 0.94,
   })),
   curb: () => material('curb', () => new THREE.MeshStandardMaterial({
-    color: 0xd7d0c7,
+    color: 0xd0c2ae,
     roughness: 0.9,
   })),
   roadPaint: () => material('roadPaint', () => new THREE.MeshStandardMaterial({
-    color: 0xd0c5ac,
+    color: 0xd7cbb5,
     roughness: 0.84,
-    emissive: 0x241f16,
+    emissive: 0x201b12,
     emissiveIntensity: 0.01,
   })),
   chrome: () => material('chrome', () => new THREE.MeshStandardMaterial({
@@ -202,7 +202,7 @@ export const MAT = {
     metalness: 0.08,
   })),
   glass: () => material('glass', () => new THREE.MeshPhysicalMaterial({
-    color: 0x17313d,
+    color: 0x2b3f45,
     roughness: 0.06,
     metalness: 0.28,
     transparent: true,
@@ -212,15 +212,15 @@ export const MAT = {
     depthWrite: false,
   })),
   headlight: () => material('headlight', () => new THREE.MeshStandardMaterial({
-    color: 0xfff4d4,
-    emissive: 0xffd479,
-    emissiveIntensity: 4,
+    color: 0xfff1cc,
+    emissive: 0xffb85c,
+    emissiveIntensity: 3.2,
     roughness: 0.18,
   })),
   tailLight: () => material('tailLight', () => new THREE.MeshStandardMaterial({
-    color: 0xff244d,
-    emissive: 0xff163c,
-    emissiveIntensity: 3,
+    color: 0xd83632,
+    emissive: 0xb51d1b,
+    emissiveIntensity: 2.4,
     roughness: 0.2,
   })),
   policeRed: () => material('policeRed', () => new THREE.MeshStandardMaterial({
@@ -236,29 +236,29 @@ export const MAT = {
     roughness: 0.2,
   })),
   white: () => material('whitePaint', () => new THREE.MeshStandardMaterial({
-    color: 0xf3eee6,
+    color: 0xf1e8d6,
     roughness: 0.56,
   })),
   black: () => material('blackPaint', () => new THREE.MeshStandardMaterial({
-    color: 0x111116,
+    color: 0x191917,
     roughness: 0.55,
   })),
   pole: () => material('pole', () => new THREE.MeshStandardMaterial({
-    color: 0x3a3b40,
+    color: 0x3f403c,
     roughness: 0.44,
     metalness: 0.72,
   })),
   trunk: () => material('trunk', () => new THREE.MeshStandardMaterial({
-    color: 0x6e5038,
+    color: 0x705943,
     roughness: 0.96,
   })),
   palm: () => material('palm', () => withPalmWind(new THREE.MeshStandardMaterial({
-    color: 0x1d714f,
+    color: 0x356b49,
     roughness: 0.86,
     side: THREE.DoubleSide,
   }))),
   palmLight: () => material('palmLight', () => withPalmWind(new THREE.MeshStandardMaterial({
-    color: 0x2f9667,
+    color: 0x4e8157,
     roughness: 0.83,
     side: THREE.DoubleSide,
   }))),
@@ -268,42 +268,44 @@ export const MAT = {
     roughness: 1,
   })),
   windowGlass: () => material('windowGlass', () => new THREE.MeshPhysicalMaterial({
-    color: 0x6aa5b0,
-    roughness: 0.12,
-    metalness: 0.25,
+    color: 0x89a8a3,
+    roughness: 0.16,
+    metalness: 0.16,
     transparent: true,
-    opacity: 0.45,
+    opacity: 0.38,
   })),
+  // Historical property names are kept for save/material compatibility; the
+  // actual palette is painted signage and practical light, not neon.
   neonPink: () => material('neonPink', () => new THREE.MeshStandardMaterial({
-    color: 0xff5d96,
-    emissive: 0xff2f7c,
-    emissiveIntensity: 3.2,
-    roughness: 0.3,
+    color: 0xc66d5d,
+    emissive: 0x7a3328,
+    emissiveIntensity: 0.55,
+    roughness: 0.56,
   })),
   neonCyan: () => material('neonCyan', () => new THREE.MeshStandardMaterial({
-    color: 0x57f0e3,
-    emissive: 0x20dbd0,
-    emissiveIntensity: 3,
-    roughness: 0.3,
+    color: 0x6f9b91,
+    emissive: 0x254b42,
+    emissiveIntensity: 0.45,
+    roughness: 0.58,
   })),
   neonAmber: () => material('neonAmber', () => new THREE.MeshStandardMaterial({
-    color: 0xffc96a,
-    emissive: 0xff9d32,
-    emissiveIntensity: 3,
-    roughness: 0.3,
+    color: 0xf0bc75,
+    emissive: 0xb66b27,
+    emissiveIntensity: 1.4,
+    roughness: 0.42,
   })),
 };
 
 export function carPaint(color) {
   return material(`carPaint:${color}`, () => new THREE.MeshPhysicalMaterial({
     color,
-    roughness: 0.27,
-    metalness: 0.48,
+    roughness: 0.32,
+    metalness: 0.42,
     clearcoat: 1,
-    clearcoatRoughness: 0.1,
+    clearcoatRoughness: 0.13,
     clearcoatNormalMap: getCarPaintNormalTexture(),
     clearcoatNormalScale: new THREE.Vector2(0.035, 0.035),
-    envMapIntensity: 1.08,
+    envMapIntensity: 0.92,
     ior: 1.5,
   }));
 }
@@ -318,9 +320,9 @@ export function updateVehicleWetness(wetness) {
   const amount = THREE.MathUtils.clamp(wetness, 0, 1);
   for (const [key, material] of cache) {
     if (key.startsWith('carPaint:')) {
-      material.roughness = 0.27 - amount * 0.11;
-      material.clearcoatRoughness = 0.1 - amount * 0.055;
-      material.envMapIntensity = 1.08 + amount * 0.52;
+      material.roughness = 0.32 - amount * 0.12;
+      material.clearcoatRoughness = 0.13 - amount * 0.06;
+      material.envMapIntensity = 0.92 + amount * 0.4;
     } else if (key === 'glass') {
       material.roughness = 0.06 + amount * 0.035;
       material.envMapIntensity = 0.9 + amount * 0.5;

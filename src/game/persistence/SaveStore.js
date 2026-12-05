@@ -35,7 +35,7 @@ const migrations = {
   2: (save) => ({
     ...save,
     schemaVersion: 3,
-    environment: save.environment ?? { timeOfDay: 18.7, weather: 'clear', weatherTimer: 125 },
+    environment: save.environment ?? { timeOfDay: 14.6, weather: 'clear', weatherTimer: 125 },
     weapon: save.weapon?.inventory ? save.weapon : {
       id: 'pistol',
       equipped: Boolean(save.weapon?.equipped),
@@ -49,12 +49,12 @@ const migrations = {
     ...save,
     schemaVersion: 4,
     appearance: save.appearance ?? {
-      head: 'punk-wave',
-      top: 'neon-runner',
+      head: 'coast-casual',
+      top: 'coast-casual',
       outer: 'none',
-      bottom: 'neon-runner',
-      shoes: 'neon-runner',
-      accessory: 'chain',
+      bottom: 'coast-casual',
+      shoes: 'coast-casual',
+      accessory: 'shades',
     },
     wardrobeUnlocks: save.wardrobeUnlocks ?? [
       'outer:none',

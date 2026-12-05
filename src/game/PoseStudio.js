@@ -12,10 +12,10 @@ const PRESETS = [
 ];
 
 const HANDLE_DEFINITIONS = [
-  { limb: 'handL', label: '左手', color: 0xff7da8 },
-  { limb: 'handR', label: '右手', color: 0xff4f87 },
-  { limb: 'footL', label: '左脚', color: 0x8af2df },
-  { limb: 'footR', label: '右脚', color: 0x62e8cf },
+  { limb: 'handL', label: '左手', color: 0xd68a77 },
+  { limb: 'handR', label: '右手', color: 0xc56d5a },
+  { limb: 'footL', label: '左脚', color: 0x9db9a9 },
+  { limb: 'footR', label: '右脚', color: 0x7ca195 },
 ];
 
 const BONE_BY_LIMB = {

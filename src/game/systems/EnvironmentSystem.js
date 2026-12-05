@@ -4,33 +4,36 @@ import { updateVehicleWetness } from '../../world/materials.js';
 
 const WEATHER_SEQUENCE = ['clear', 'cloudy', 'rain'];
 const WEATHER_LABELS = { clear: '晴朗', cloudy: '多云', rain: '降雨' };
-const TIME_PRESETS = [6.4, 12.5, 18.7, 23.2];
+const TIME_PRESETS = [7.2, 12.5, 17.2, 21.5];
 const DAY_LENGTH_SECONDS = 480;
 const RAIN_DROPS = 520;
 
+// SUNBURN COAST palette: sun-bleached masonry, sea glass, warm sodium
+// practicals and deep coastal night. Keep saturation restrained so daylight
+// remains the identity instead of relying on neon or purple night grading.
 const KEYFRAMES = [
-  { t: 0, top: 0x050a18, mid: 0x11162b, horizon: 0x1a2030, sun: 0x586a91, cloud: 0x171b2a, fog: 0x111827, hemiSky: 0x26365e, hemiGround: 0x111018, sunI: 0.42, hemiI: 0.42, exposure: 0.78 },
-  { t: 5.2, top: 0x18234a, mid: 0x4b4169, horizon: 0xc16f69, sun: 0xffb18a, cloud: 0x7d5968, fog: 0x7b5960, hemiSky: 0x587096, hemiGround: 0x3a2d39, sunI: 1.25, hemiI: 0.86, exposure: 0.92 },
-  { t: 7, top: 0x28578d, mid: 0x86a7c9, horizon: 0xffc28d, sun: 0xffe1b1, cloud: 0xf0c5b2, fog: 0xc7a796, hemiSky: 0x91b8dd, hemiGround: 0x594b43, sunI: 2.25, hemiI: 1.35, exposure: 1.03 },
-  { t: 12.5, top: 0x1b5f9d, mid: 0x6fb5dd, horizon: 0xd8e3dd, sun: 0xfff5d8, cloud: 0xf5eee5, fog: 0xc4d2d1, hemiSky: 0xa8d4f4, hemiGround: 0x6c6558, sunI: 3.05, hemiI: 1.72, exposure: 1.08 },
-  { t: 17.1, top: 0x33477d, mid: 0xb1727e, horizon: 0xffa66c, sun: 0xffcf8d, cloud: 0xe39e84, fog: 0xc47d72, hemiSky: 0x7f9dcc, hemiGround: 0x4d3b41, sunI: 2.72, hemiI: 1.48, exposure: 1.03 },
-  { t: 18.7, top: 0x241e53, mid: 0x704a80, horizon: 0xe98479, sun: 0xffe4ad, cloud: 0xe8a08d, fog: 0xb98682, hemiSky: 0x9dbcea, hemiGround: 0x493942, sunI: 2.72, hemiI: 1.62, exposure: 1.05 },
-  { t: 20.4, top: 0x161c42, mid: 0x45365f, horizon: 0xa85f68, sun: 0xff9a71, cloud: 0x80586a, fog: 0x5e4658, hemiSky: 0x58668e, hemiGround: 0x2b232f, sunI: 1.1, hemiI: 0.8, exposure: 0.92 },
-  { t: 22.2, top: 0x070d21, mid: 0x171a34, horizon: 0x25283b, sun: 0x65789e, cloud: 0x1a1e31, fog: 0x161d2c, hemiSky: 0x28375e, hemiGround: 0x111018, sunI: 0.48, hemiI: 0.48, exposure: 0.8 },
-  { t: 24, top: 0x050a18, mid: 0x11162b, horizon: 0x1a2030, sun: 0x586a91, cloud: 0x171b2a, fog: 0x111827, hemiSky: 0x26365e, hemiGround: 0x111018, sunI: 0.42, hemiI: 0.42, exposure: 0.78 },
+  { t: 0, top: 0x07101d, mid: 0x0f1a2b, horizon: 0x1d2633, sun: 0x8aa1b5, cloud: 0x182333, fog: 0x101925, hemiSky: 0x2d405b, hemiGround: 0x1a1717, sunI: 0.55, hemiI: 0.55, exposure: 0.80 },
+  { t: 5.2, top: 0x24334c, mid: 0x6e7180, horizon: 0xe9b48e, sun: 0xffd6a1, cloud: 0xb69c94, fog: 0x9b8d85, hemiSky: 0x788fa6, hemiGround: 0x51443d, sunI: 1.20, hemiI: 0.85, exposure: 0.92 },
+  { t: 7, top: 0x4279a2, mid: 0x8cb7c4, horizon: 0xf2d6b3, sun: 0xffe4b6, cloud: 0xf1e2ce, fog: 0xcfc1ad, hemiSky: 0xa8c9db, hemiGround: 0x7e6e5a, sunI: 2.50, hemiI: 1.55, exposure: 1.08 },
+  { t: 12.5, top: 0x1c6da6, mid: 0x6cb8cf, horizon: 0xe7e5cf, sun: 0xfff2d0, cloud: 0xf7f2e7, fog: 0xd8d8c8, hemiSky: 0xb8d9eb, hemiGround: 0x8d8169, sunI: 3.25, hemiI: 1.90, exposure: 1.10 },
+  { t: 17.1, top: 0x345d87, mid: 0xa8a1a0, horizon: 0xf4b77c, sun: 0xffc47c, cloud: 0xe6c6a9, fog: 0xd4b18f, hemiSky: 0x9bb4c8, hemiGround: 0x6b5947, sunI: 2.90, hemiI: 1.65, exposure: 1.08 },
+  { t: 18.7, top: 0x2b4268, mid: 0x786b78, horizon: 0xe48c62, sun: 0xffb766, cloud: 0xc48a7b, fog: 0xa77d6b, hemiSky: 0x758ba4, hemiGround: 0x483d35, sunI: 2.20, hemiI: 1.35, exposure: 1.03 },
+  { t: 20.4, top: 0x172a45, mid: 0x3c4559, horizon: 0xa6675b, sun: 0xff9a5e, cloud: 0x5f5261, fog: 0x695559, hemiSky: 0x43546f, hemiGround: 0x2c2729, sunI: 1.00, hemiI: 0.80, exposure: 0.90 },
+  { t: 22.2, top: 0x081321, mid: 0x142033, horizon: 0x293341, sun: 0x93a8bf, cloud: 0x1b2838, fog: 0x1a2533, hemiSky: 0x30445f, hemiGround: 0x171719, sunI: 0.55, hemiI: 0.52, exposure: 0.80 },
+  { t: 24, top: 0x07101d, mid: 0x0f1a2b, horizon: 0x1d2633, sun: 0x8aa1b5, cloud: 0x182333, fog: 0x101925, hemiSky: 0x2d405b, hemiGround: 0x1a1717, sunI: 0.55, hemiI: 0.55, exposure: 0.80 },
 ];
 
 const OVERCAST = {
-  top: new THREE.Color(0x33404d),
-  mid: new THREE.Color(0x65717a),
-  horizon: new THREE.Color(0x9ba0a0),
-  sun: new THREE.Color(0xd6dedd),
-  cloud: new THREE.Color(0x8a9196),
-  fog: new THREE.Color(0x879198),
-  hemiSky: new THREE.Color(0x9eafba),
-  hemiGround: new THREE.Color(0x4d504f),
+  top: new THREE.Color(0x54616a),
+  mid: new THREE.Color(0x7b8588),
+  horizon: new THREE.Color(0xb1b2aa),
+  sun: new THREE.Color(0xd8d6c5),
+  cloud: new THREE.Color(0x8e9698),
+  fog: new THREE.Color(0x9da39f),
+  hemiSky: new THREE.Color(0xa8b4b8),
+  hemiGround: new THREE.Color(0x5c5a53),
 };
-const NIGHT = new THREE.Color(0x03060d);
+const NIGHT = new THREE.Color(0x07101b);
 const COLOR_SCRATCH = new THREE.Color();
 
 function frameAt(time) {
@@ -52,14 +55,14 @@ function mixHex(a, b, t, target) {
 export class EnvironmentSystem {
   constructor(game) {
     this.game = game;
-    this.timeOfDay = 18.7;
+    this.timeOfDay = 14.6;
     this.weather = 'clear';
     this.weatherTimer = 125;
     this.rainBlend = 0;
     this.cloudBlend = 0;
-    this.cloudCover = 0.22;
+    this.cloudCover = 0.32;
     this.nightBlend = 0;
-    this.targetExposure = 1.05;
+    this.targetExposure = 1.02;
     this.uiAccumulator = 0;
     this.rain = null;
     this.rainDrops = [];
@@ -167,7 +170,7 @@ export class EnvironmentSystem {
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     const material = new THREE.LineBasicMaterial({
-      color: 0xb7d7e8,
+      color: 0xb8c9cc,
       transparent: true,
       opacity: 0,
       depthWrite: false,
@@ -225,7 +228,7 @@ export class EnvironmentSystem {
     const angle = ((this.timeOfDay - 6) / 24) * Math.PI * 2;
     this.sunDirection.set(Math.cos(angle), Math.sin(angle), -0.32).normalize();
     this.nightBlend = 1 - THREE.MathUtils.smoothstep(this.sunDirection.y, -0.055, 0.24);
-    this.cloudCover = clamp(0.2 + this.cloudBlend * 0.64 + this.rainBlend * 0.16, 0, 1);
+    this.cloudCover = clamp(0.30 + this.cloudBlend * 0.56 + this.rainBlend * 0.14, 0, 1);
     return {
       skyTop: this.colors.skyTop,
       skyMid: this.colors.skyMid,

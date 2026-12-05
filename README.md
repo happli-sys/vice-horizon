@@ -2,7 +2,7 @@
 
 VICE HORIZON 是一款纯前端、可自由探索和驾驶的 3D 开放世界城市游戏。玩家可以步行或驾车穿行于迈阿密南滩风格的海滨街区，在动态昼夜、天气与车流中完成合同、竞速、换装和城市生活玩法。
 
-游戏使用真实 OpenStreetMap 道路与街区数据构建城市，并采用程序化车辆、模块化人物、PBR 材质和霓虹夜城视觉，不包含 Rockstar/GTA 的版权资产。
+游戏使用真实 OpenStreetMap 道路与街区数据构建城市，并采用程序化车辆、模块化人物、PBR 材质和阳光褪色的海岸视觉，不包含 Rockstar/GTA 的版权资产。
 
 在线试玩：<https://happli-sys.github.io/vice-horizon/>
 
