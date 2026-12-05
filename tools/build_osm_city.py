@@ -3,7 +3,7 @@ import math
 import os
 
 SOURCE = '/tmp/southbeach-osm.json'
-OUT = os.path.join(os.path.dirname(__file__), '..', 'public', 'data', 'south-beach-osm.json')
+OUT = os.path.join(os.path.dirname(__file__), '..', 'src', 'data', 'south-beach-osm.json')
 CENTER_LON = -80.13575
 CENTER_LAT = 25.78425
 ROAD_KINDS = {
