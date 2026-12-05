@@ -10,7 +10,7 @@ const retryButton = document.getElementById('loading-retry');
 const versionNode = document.getElementById('loading-version');
 let settled = false;
 const bootStartedAt = performance.now();
-const OFFLINE_CACHE = 'vice-horizon-v13';
+const OFFLINE_CACHE = 'vice-horizon-v14';
 
 window.__VH_VERSION__ = APP_VERSION;
 window.__VH_ERRORS__ = window.__VH_ERRORS__ ?? [];
@@ -64,14 +64,14 @@ function showBootError(error, timedOut = false) {
 const watchdog = window.setTimeout(() => {
   if (settled) return;
   showBootError(new Error('Boot timed out while loading remote assets.'), true);
-}, 30000);
+}, 45000);
 const slowNetworkHint = window.setTimeout(() => {
   if (settled || !loadingDetail) return;
   const connection = navigator.connection?.effectiveType;
   loadingDetail.textContent = navigator.onLine
     ? `网络较慢${connection ? `（${connection.toUpperCase()}）` : ''}，仍在继续下载。可切换 Wi-Fi/移动网络后重试。`
     : '设备已离线，等待网络恢复。';
-}, 10000);
+}, 15000);
 
 window.addEventListener('online', () => {
   if (!settled && loadingDetail) loadingDetail.textContent = '网络已恢复，继续加载城市资源…';

@@ -239,7 +239,7 @@ function loadTexture(loader, path, { color = false, repeat = [1, 1], timeoutMs =
   });
 }
 
-async function loadCityData(timeoutMs = 10000) {
+async function loadCityData(timeoutMs = 25000) {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
