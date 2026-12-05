@@ -1346,7 +1346,7 @@ export class Game {
     const charactersPromise = preloadInitialCharacters((loaded, total) => {
       const percent = 8 + (loaded / Math.max(1, total)) * 42;
       this.setLoadingProgress(percent, '正在下载初始角色', `${loaded} / ${total} 个模型已完成`);
-    }, this.playerOutfitId);
+    }, this.playerAppearance);
     const environmentPromise = this.createEnvironment();
     this.setLoadingProgress(54, '正在准备城市材质', '加载道路、建筑与海岸纹理');
     const worldPromise = this.createWorld((loaded, total) => {
