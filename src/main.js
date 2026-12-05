@@ -10,7 +10,7 @@ const retryButton = document.getElementById('loading-retry');
 const versionNode = document.getElementById('loading-version');
 let settled = false;
 const bootStartedAt = performance.now();
-const OFFLINE_CACHE = 'vice-horizon-v14';
+const OFFLINE_CACHE = 'vice-horizon-v15';
 
 window.__VH_VERSION__ = APP_VERSION;
 window.__VH_ERRORS__ = window.__VH_ERRORS__ ?? [];
@@ -64,7 +64,7 @@ function showBootError(error, timedOut = false) {
 const watchdog = window.setTimeout(() => {
   if (settled) return;
   showBootError(new Error('Boot timed out while loading remote assets.'), true);
-}, 45000);
+}, 60000);
 const slowNetworkHint = window.setTimeout(() => {
   if (settled || !loadingDetail) return;
   const connection = navigator.connection?.effectiveType;

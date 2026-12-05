@@ -212,7 +212,7 @@ function makeOcean(scene) {
   scene.add(ocean);
   return { mesh: ocean, material: mat };
 }
-function loadTexture(loader, path, { color = false, repeat = [1, 1], timeoutMs = 8000 } = {}) {
+function loadTexture(loader, path, { color = false, repeat = [1, 1], timeoutMs = 30000 } = {}) {
   return new Promise((resolve) => {
     let settled = false;
     const finish = (texture) => {

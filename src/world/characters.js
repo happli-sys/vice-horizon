@@ -333,7 +333,7 @@ function loadCharacterModel(loader, url, timeoutMs = 7500) {
   });
 }
 
-export function loadPlayerOutfit(outfitId = DEFAULT_PLAYER_OUTFIT, timeoutMs = 15000) {
+export function loadPlayerOutfit(outfitId = DEFAULT_PLAYER_OUTFIT, timeoutMs = 30000) {
   const outfit = getPlayerOutfit(outfitId);
   const id = outfit.id;
   if (playerOutfitModels.has(id)) return Promise.resolve(playerOutfitModels.get(id));
@@ -356,7 +356,7 @@ export function preloadInitialCharacters(onProgress = null, playerOutfitId = DEF
   let completed = 0;
   const total = ordered.length;
   return Promise.all(ordered.map(async (id) => {
-    await loadPlayerOutfit(id, 15000);
+    await loadPlayerOutfit(id, 30000);
     completed += 1;
     onProgress?.(completed, total);
   })).then(() => ({ crowd: playerOutfitModels, player: playerOutfitModels.get(selected) }));
@@ -366,7 +366,7 @@ export function preloadCrowdCharacters(onProgress = null) {
   const remaining = PLAYER_OUTFITS.map((entry) => entry.id).filter((id) => !playerOutfitModels.has(id));
   let completed = 0;
   return Promise.all(remaining.map(async (id) => {
-    await loadPlayerOutfit(id, 15000);
+    await loadPlayerOutfit(id, 30000);
     completed += 1;
     onProgress?.(completed, remaining.length);
   })).then(() => playerOutfitModels);
