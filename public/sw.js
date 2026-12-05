@@ -1,4 +1,4 @@
-const CACHE_NAME = 'vice-horizon-v16';
+const CACHE_NAME = 'vice-horizon-v17';
 const NETWORK_FALLBACK_MS = 6500;
 
 self.addEventListener('install', (event) => {

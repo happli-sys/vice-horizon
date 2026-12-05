@@ -3,6 +3,10 @@ import { mergeStaticGroup, mulberry32, canvasTexture, makeCanvas, roundedBox, cl
 import { MAT, material as cachedMaterial, updatePalmWind } from './materials.js';
 import { createHeroHotelDetails, createStreetDressing, createModularIntersections, createRooftopSkylinePass } from './heroAssets.js';
 import cityData from '../data/south-beach-osm.json';
+import roadDiffUrl from '../assets/ground/road_diff.webp?inline';
+import paversDiffUrl from '../assets/ground/pavers_diff.webp?inline';
+import beachDiffUrl from '../assets/ground/beach_diff.webp?inline';
+import grassDiffUrl from '../assets/ground/grass_diff.webp?inline';
 
 const OCEAN_EDGE = 1010;
 const LAND_MIN_X = -965;
@@ -3197,21 +3201,14 @@ function createParkingSpots(roads, mapBlocks) {
 export async function createRealCity(scene, renderer, options = {}) {
   const loader = new THREE.TextureLoader();
   const base = `${import.meta.env.BASE_URL}assets/textures`;
+  // Ground diffuse maps ship inside the application bundle so the first
+  // playable frame never depends on a cold CDN texture fetch. Surface normals
+  // and roughness remain scalar; facade art carries the near-field detail.
   const assets = [
-    loadTexture(loader, `${base}/optimized/aerial_asphalt_01_diff_1k_512.webp`, { color: true }),
-    loadTexture(loader, `${base}/optimized/aerial_asphalt_01_nor_gl_1k_512.webp`),
-    loadTexture(loader, `${base}/optimized/aerial_asphalt_01_rough_1k_512.webp`),
-    loadTexture(loader, `${base}/optimized/worn_patterned_pavers_diff_1k_512.webp`, { color: true }),
-    loadTexture(loader, `${base}/optimized/worn_patterned_pavers_normal_1k_512.webp`),
-    loadTexture(loader, `${base}/optimized/worn_patterned_pavers_rough_1k_512.webp`),
-    loadTexture(loader, `${base}/optimized/white_stucco_02_normal_1k_512.webp`),
-    loadTexture(loader, `${base}/optimized/white_stucco_02_rough_1k_512.webp`),
-    loadTexture(loader, `${base}/optimized/aerial_beach_01_diff_1k_512.webp`, { color: true, repeat: [5, 50] }),
-    loadTexture(loader, `${base}/optimized/aerial_beach_01_normal_1k_512.webp`, { repeat: [5, 50] }),
-    loadTexture(loader, `${base}/optimized/aerial_beach_01_rough_1k_512.webp`, { repeat: [5, 50] }),
-    loadTexture(loader, `${base}/optimized/aerial_grass_rock_diff_1k_512.webp`, { color: true, repeat: [3, 3] }),
-    loadTexture(loader, `${base}/optimized/aerial_grass_rock_normal_1k_512.webp`, { repeat: [3, 3] }),
-    loadTexture(loader, `${base}/optimized/aerial_grass_rock_rough_1k_512.webp`, { repeat: [3, 3] }),
+    loadTexture(loader, roadDiffUrl, { color: true }),
+    loadTexture(loader, paversDiffUrl, { color: true }),
+    loadTexture(loader, beachDiffUrl, { color: true, repeat: [5, 50] }),
+    loadTexture(loader, grassDiffUrl, { color: true, repeat: [3, 3] }),
     Promise.resolve(cityData),
   ];
   let completedAssets = 0;
@@ -3223,15 +3220,15 @@ export async function createRealCity(scene, renderer, options = {}) {
     },
     () => {},
   ));
-  const [asphaltDiff, asphaltNormal, asphaltRough, paverDiff, paverNormal, paverRough, stuccoNormal, stuccoRough, sandDiff, sandNormal, sandRough, grassDiff, grassNormal, grassRough, data] = await Promise.all(assets);
+  const [asphaltDiff, paverDiff, sandDiff, grassDiff, data] = await Promise.all(assets);
 
   const textures = {
-    asphalt: { diffuse: asphaltDiff, normal: asphaltNormal, roughness: asphaltRough },
-    pavers: { diffuse: paverDiff, normal: paverNormal, roughness: paverRough },
-    sand: { diffuse: sandDiff, normal: sandNormal, roughness: sandRough },
-    grass: { diffuse: grassDiff, normal: grassNormal, roughness: grassRough },
+    asphalt: { diffuse: asphaltDiff, normal: null, roughness: null },
+    pavers: { diffuse: paverDiff, normal: null, roughness: null },
+    sand: { diffuse: sandDiff, normal: null, roughness: null },
+    grass: { diffuse: grassDiff, normal: null, roughness: null },
   };
-  const wallTextures = { normal: stuccoNormal, roughness: stuccoRough };
+  const wallTextures = { normal: null, roughness: null };
   const facadeMats = createFacadeMaterials(wallTextures);
   const shopMats = createShopMaterials();
   const roofMat = createRoofMaterial();

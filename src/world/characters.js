@@ -348,11 +348,19 @@ export function loadPlayerOutfit(outfitId = DEFAULT_PLAYER_OUTFIT, timeoutMs = 3
   return promise;
 }
 
-export function preloadInitialCharacters(onProgress = null, playerOutfitId = DEFAULT_PLAYER_OUTFIT) {
-  // All six modular outfits are shared by the protagonist wardrobe and the
-  // crowd, so load them together before the world creates its pedestrians.
-  const selected = getPlayerOutfit(playerOutfitId).id;
-  const ordered = [selected, ...PLAYER_OUTFITS.map((entry) => entry.id).filter((id) => id !== selected)];
+export function preloadInitialCharacters(onProgress = null, playerSelection = DEFAULT_PLAYER_OUTFIT) {
+  // Only the protagonist's current parts and two crowd variants block the
+  // first playable frame. The remaining wardrobe is streamed after boot.
+  const requested = typeof playerSelection === 'string'
+    ? [getPlayerOutfit(playerSelection).id]
+    : Object.values(playerSelection ?? {})
+      .filter((value) => typeof value === 'string' && PLAYER_OUTFIT_BY_ID.has(value));
+  const selected = requested[0] ?? getPlayerOutfit(DEFAULT_PLAYER_OUTFIT).id;
+  const ordered = [...new Set([
+    ...requested,
+    selected,
+    ...PLAYER_OUTFITS.map((entry) => entry.id),
+  ])].slice(0, 3);
   let completed = 0;
   const total = ordered.length;
   return Promise.all(ordered.map(async (id) => {

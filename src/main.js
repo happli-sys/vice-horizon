@@ -10,7 +10,7 @@ const retryButton = document.getElementById('loading-retry');
 const versionNode = document.getElementById('loading-version');
 let settled = false;
 const bootStartedAt = performance.now();
-const OFFLINE_CACHE = 'vice-horizon-v16';
+const OFFLINE_CACHE = 'vice-horizon-v17';
 
 window.__VH_VERSION__ = APP_VERSION;
 window.__VH_ERRORS__ = window.__VH_ERRORS__ ?? [];

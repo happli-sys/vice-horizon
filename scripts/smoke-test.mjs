@@ -711,7 +711,7 @@ try {
     if ('serviceWorker' in navigator) await navigator.serviceWorker.ready;
     return 'caches' in window ? caches.keys() : [];
   });
-  assert(offlineCaches.includes('vice-horizon-v16'), 'Offline cache version is out of sync with the service worker.');
+  assert(offlineCaches.includes('vice-horizon-v17'), 'Offline cache version is out of sync with the service worker.');
   await offline.context.setOffline(true);
   await offline.page.reload({ waitUntil: 'domcontentloaded', timeout: 45000 });
   await offline.page.waitForSelector('#loading.gone', { timeout: 45000 });
